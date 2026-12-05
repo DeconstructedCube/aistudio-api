@@ -10,11 +10,15 @@ from typing import Any
 from aistudio_api.config import settings
 from aistudio_api.domain.errors import (
     AccountRestrictedError,
+    AccountVerificationRequiredError,
     AistudioError,
+    RegionNotSupportedError,
     SessionExpiredError,
     TransportError,
     is_account_restricted_payload,
+    is_account_verification_required_payload,
     is_login_redirect_payload,
+    is_region_restricted_payload,
 )
 from aistudio_api.infrastructure.account.cookie_parser import (
     filter_minimal_cookies,
@@ -138,12 +142,19 @@ class LocalIpcProofSigner:
                         or is_login_redirect_payload(err_msg)
                     ):
                         raise SessionExpiredError(f"WAA 签名检测登录态失效: {err_msg}")
+                    if is_region_restricted_payload(err_msg):
+                        raise RegionNotSupportedError(
+                            f"当前出口节点地区不受 AI Studio 支持，请切换代理节点后重试: {err_msg}"
+                        )
+                    if is_account_verification_required_payload(err_msg):
+                        raise AccountVerificationRequiredError(
+                            f"AI Studio 账号需要身份验证: {err_msg}"
+                        )
                     if is_account_restricted_payload(err_msg):
                         raise AccountRestrictedError(
                             f"AI Studio 账号服务受限: {err_msg}"
                         )
                     raise TransportError(f"Local proof minting failed: {err_msg}")
-
                 proof = str(data["proof"])
                 raw_headers = data.get("headers")
                 if isinstance(raw_headers, dict):
@@ -160,7 +171,12 @@ class LocalIpcProofSigner:
                     elapsed_ms,
                 )
                 return proof
-            except (SessionExpiredError, AccountRestrictedError):
+            except (
+                SessionExpiredError,
+                AccountVerificationRequiredError,
+                AccountRestrictedError,
+                RegionNotSupportedError,
+            ):
                 raise
             except TransportError as exc:
                 # Only retry transient IPC pipe/startup failures, not WAA logical errors

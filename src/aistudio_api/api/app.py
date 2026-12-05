@@ -236,7 +236,10 @@ async def lifespan(_app: FastAPI):
                             seen_anchors.add(session_key)
                         before_ts = cdict.get("__Secure-1PSIDTS", "")
                         rot_res = await account_service.rotate_account_cookies(
-                            acc.id, client.session, client=rot_client
+                            acc.id,
+                            client.session,
+                            client=rot_client,
+                            respect_backoff=True,
                         )
                         if rot_res.get(
                             "stale"
@@ -245,6 +248,11 @@ async def lifespan(_app: FastAPI):
                         ):
                             continue
                         status_code = rot_res.get("status", 0)
+                        if (
+                            status_code == 429
+                            or rot_res.get("skipped") == "rate_limit_backoff"
+                        ):
+                            continue
                         if status_code == 401:
                             alive, _ = await probe_aistudio_session(
                                 cdict, client=rot_client

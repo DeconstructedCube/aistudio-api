@@ -504,7 +504,9 @@ async def test_no_available_accounts_clear_session_and_block_attempt(
     with pytest.raises(HTTPException) as exc_info:
         await ensure_active_account(attempt=attempt, model="gemini-2.5-flash")
 
-    assert exc_info.value.status_code == 503
+    assert exc_info.value.status_code == (
+        401 if unavailable_reason == "expired" else 503
+    )
     assert session.is_ready is False
     assert session.active_context is None or not session.active_context.is_usable()
 
@@ -702,3 +704,117 @@ async def test_invalid_current_credentials_fail_over_to_healthy_account(
     assert context is not None
     assert context.auth_file == str(service.get_account_auth_path(second.id))
     assert context.cookies["SID"] == "second-cookie"
+
+
+@pytest.mark.asyncio
+async def test_all_accounts_rate_limited_returns_429_and_keeps_session(
+    tmp_path, monkeypatch
+):
+    """全员在某模型 429 冷却时应返回 429 与 Retry-After，且不清空其他模型可用的会话。"""
+    from fastapi import HTTPException
+
+    _service, session, rotator, first, second = await _prepare_drifting_account_runtime(
+        tmp_path, monkeypatch
+    )
+    rotator.record_rate_limited(first.id, model="gemini-2.5-flash")
+    rotator.record_rate_limited(second.id, model="gemini-2.5-flash")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await ensure_active_account(attempt=0, model="gemini-2.5-flash")
+
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.headers is not None
+    assert int(exc_info.value.headers["Retry-After"]) >= 1
+    assert session.is_ready is True
+
+    # 其他未限流模型仍可直接复用当前会话
+    ctx = await ensure_active_account(attempt=0, model="gemini-2.5-pro")
+    assert ctx is not None
+
+
+@pytest.mark.asyncio
+async def test_round_robin_strategy_rotates_accounts_per_request(tmp_path, monkeypatch):
+    """round_robin 策略下每次初始请求应均衡轮转可用账号，而非死守当前账号。"""
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        invalidate_config_cache,
+    )
+
+    cfg = tmp_path / "rr_cfg.yaml"
+    cfg.write_text("rotator:\n  strategy: round_robin\n", encoding="utf-8")
+    monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(cfg))
+    invalidate_config_cache()
+    try:
+        service, session, _, first, second = await _prepare_drifting_account_runtime(
+            tmp_path, monkeypatch
+        )
+        ctx1 = await ensure_active_account(attempt=0, model="gemini-3.8-flash")
+        assert ctx1 is not None
+        first_chosen = service.get_active_account()
+        assert first_chosen is not None
+
+        ctx2 = await ensure_active_account(attempt=0, model="gemini-3.8-flash")
+        assert ctx2 is not None
+        second_chosen = service.get_active_account()
+        assert second_chosen is not None
+        assert second_chosen.id != first_chosen.id
+        assert {first_chosen.id, second_chosen.id} == {first.id, second.id}
+        assert session.active_context is ctx2
+    finally:
+        invalidate_config_cache()
+
+
+@pytest.mark.asyncio
+async def test_sticky_strategy_rotates_when_stickiness_threshold_exceeded(
+    tmp_path, monkeypatch
+):
+    """sticky 策略在当前账号达到 stickiness_threshold 后应自动轮转至更空闲账号。"""
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        invalidate_config_cache,
+    )
+
+    cfg = tmp_path / "sticky_thresh_cfg.yaml"
+    cfg.write_text(
+        "rotator:\n  strategy: sticky\n  stickiness_threshold: 0.8\n"
+        "tier_quotas:\n  Free:\n    default_limit: 10\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(cfg))
+    invalidate_config_cache()
+    try:
+        service, _, rotator, first, second = await _prepare_drifting_account_runtime(
+            tmp_path, monkeypatch
+        )
+        # 8 / 10 = 0.8 >= stickiness_threshold (0.8)
+        for _ in range(8):
+            rotator.record_success(first.id, model="custom-model")
+
+        await ensure_active_account(attempt=0, model="custom-model")
+        active = service.get_active_account()
+        assert active is not None and active.id == second.id
+    finally:
+        invalidate_config_cache()
+
+
+def test_clear_model_cooldown_preserves_auth_errors_and_session_expired():
+    """按模型清除 429 冷却不得误清除账号级的 auth_errors 或 session_expired 状态。"""
+    stats = AccountStats(account_id="acc_iso")
+    stats.record_rate_limited("gemini-3.8-flash")
+    stats.record_auth_error("gemini-3.8-flash")
+    stats.record_session_expired("gemini-3.8-flash")
+
+    stats.clear_cooldown("gemini-3.8-flash")
+    assert stats.session_expired is True
+    assert stats.auth_errors == 2
+    assert stats.get_model_daily("gemini-3.8-flash").cooldown_until == 0.0
+
+    stats.clear_cooldown(None)
+    assert stats.session_expired is False
+    assert stats.auth_errors == 0
+
+
+def test_daily_quota_429_locks_until_pacific_midnight():
+    """明确标记 daily=True 的 429 应立即进入跨天冷却而非仅 60s 短冷却。"""
+    stats = AccountStats(account_id="acc_daily")
+    stats.record_rate_limited("gemini-3.8-flash", daily=True)
+    rem = stats.get_cooldown_remaining("gemini-3.8-flash")
+    assert rem > 60.0 or stats.get_model_daily("gemini-3.8-flash").drip_mode is True

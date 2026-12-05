@@ -216,18 +216,26 @@ class AccountStats:
 
     def get_cooldown_remaining(self, model: str | None = None) -> float:
         """获取距离配额刷新的剩余秒数。"""
-        if self.is_available(model):
-            return 0.0
         now = time.time()
+        current_la = get_pacific_date_key(now)
+        self._check_date_reset(current_la)
+        if self.session_expired:
+            return 0.0
         if model:
             max_cd = 0.0
             for key in self._quota_siblings(model):
                 m_stats = self.daily_models.get(key)
                 if m_stats and m_stats.cooldown_until > now:
                     max_cd = max(max_cd, m_stats.cooldown_until - now)
-            if max_cd > 0.0:
-                return max_cd
-        return get_seconds_until_pacific_midnight()
+            return max_cd
+        return max(
+            (
+                m_stats.cooldown_until - now
+                for m_stats in self.daily_models.values()
+                if m_stats.cooldown_until > now
+            ),
+            default=0.0,
+        )
 
     def record_success(
         self, model: str | None = None, usage: dict[str, object] | None = None
@@ -245,6 +253,13 @@ class AccountStats:
         m_stats.cooldown_until = 0.0
         if not m_stats.drip_mode:
             m_stats.rate_limited = 0
+        if model:
+            for key in self._quota_siblings(model):
+                sib_stats = self.daily_models.get(key)
+                if sib_stats is not None:
+                    sib_stats.cooldown_until = 0.0
+                    if not sib_stats.drip_mode:
+                        sib_stats.rate_limited = 0
 
         if usage:
             pt = int(str(usage.get("prompt_tokens") or 0))
@@ -261,7 +276,9 @@ class AccountStats:
             m_stats.cached_tokens += cached
             m_stats.total_tokens += tt if tt else (pt + ct)
 
-    def record_rate_limited(self, model: str | None = None) -> None:
+    def record_rate_limited(
+        self, model: str | None = None, *, daily: bool = False
+    ) -> None:
         now = time.time()
         self.total_requests += 1
         self.total_rate_limited += 1
@@ -284,27 +301,31 @@ class AccountStats:
         cd_drip = float(str(cooldowns["rate_limited_drip"]))
         cd_drip_ext = float(str(cooldowns["rate_limited_drip_extended"]))
 
-        is_drip = m_stats.drip_mode
-        limit_count = m_stats.rate_limited
-        if is_drip:
-            cooldown_duration = cd_drip if limit_count <= 4 else cd_drip_ext
-        elif limit_count <= 2:
-            cooldown_duration = cd_short
-        else:
+        if daily:
             m_stats.drip_mode = True
-            cooldown_duration = cd_drip
-
-        effective_cooldown = min(cooldown_duration, max(60.0, cooldown_seconds))
+            effective_cooldown = max(1.0, cooldown_seconds)
+        else:
+            is_drip = m_stats.drip_mode
+            limit_count = m_stats.rate_limited
+            if is_drip:
+                cooldown_duration = cd_drip if limit_count <= 4 else cd_drip_ext
+            elif limit_count <= 2:
+                cooldown_duration = cd_short
+            else:
+                m_stats.drip_mode = True
+                cooldown_duration = cd_drip
+            effective_cooldown = min(cooldown_duration, max(1.0, cooldown_seconds))
         m_stats.cooldown_until = now + effective_cooldown
 
     def record_error(self, model: str | None = None) -> None:
+        now = time.time()
         self.total_requests += 1
         self.total_errors += 1
-        self.last_used = time.time()
+        self.last_used = now
         m_stats = self.get_model_daily(model)
         m_stats.requests += 1
         m_stats.errors += 1
-        m_stats.last_used = time.time()
+        m_stats.last_used = now
 
     def record_auth_error(self, model: str | None = None) -> None:
         now = time.time()
@@ -330,11 +351,12 @@ class AccountStats:
         m_stats.requests += 1
         m_stats.errors += 1
 
-    def clear_cooldown(self, model: str | None = None) -> None:
-        """清除冷却与 429/403/失效锁定。"""
+    def clear_auth_errors(self) -> None:
+        """仅清除 403 认证错误惩罚，保留按模型的 429 冷却与登录失效标记。"""
         self.auth_errors = 0
-        self.session_expired = False
-        self.last_session_expired = 0.0
+
+    def clear_cooldown(self, model: str | None = None) -> None:
+        """清除冷却锁定；仅在全账户重置 (model=None) 时清除认证惩罚与失效锁定。"""
         if model:
             for key in self._quota_siblings(model):
                 if key in self.daily_models:
@@ -343,6 +365,9 @@ class AccountStats:
                     st.rate_limited = 0
                     st.drip_mode = False
         else:
+            self.auth_errors = 0
+            self.session_expired = False
+            self.last_session_expired = 0.0
             for st in self.daily_models.values():
                 st.cooldown_until = 0.0
                 st.rate_limited = 0
@@ -460,6 +485,8 @@ class AccountRotator:
         self._lock = asyncio.Lock()
         self._last_saved_time: float = 0.0
         self._save_task: asyncio.Task[None] | None = None
+        self._dispatch_seq: int = 0
+        self._last_dispatch_seq: dict[str, int] = {}
         self.load_state()
         self.cleanup_ghost_accounts()
         for account in self._store.list_accounts():
@@ -626,8 +653,11 @@ class AccountRotator:
                 "is_available": account.enabled and stats.is_available(),
                 "session_expired": stats.session_expired,
                 "auth_errors": stats.auth_errors,
-                "cooldown_remaining": int(stats.get_cooldown_remaining()),
-                "model_cooldowns": model_cooldowns_dict,
+                "cooldown_remaining": (
+                    max(model_cooldowns_dict.values(), default=0)
+                    if not stats.session_expired
+                    else 0
+                ),
                 "today_models": today_models_data,
                 # 保持前端现有组件向下读取容错
                 "model_requests": {
@@ -775,11 +805,24 @@ class AccountRotator:
             + (tier_weight * 150.0)
             + (req_today * 5.0)
             + (stats.auth_errors * 200.0)
-            + (stats.total_errors * 20.0)
+            + (m_stats.errors * 20.0)
             + drip_penalty
             + stickiness_bonus
             - min(100.0, idle_minutes * 0.5)
         )
+
+    def record_dispatched(self, account_id: str) -> None:
+        """记录最近一次分派顺序，确保 round_robin 在并发或同分场景下轮流分发。"""
+        self._dispatch_seq += 1
+        self._last_dispatch_seq[account_id] = self._dispatch_seq
+
+    def clear_auth_errors(self, account_id: str) -> None:
+        """清除指定账号的 403 惩罚权重，不影响其按模型的 429 冷却状态。"""
+        stats = self._stats.get(account_id)
+        if stats is None:
+            return
+        stats.clear_auth_errors()
+        self.save_state()
 
     async def get_next_account(
         self,
@@ -817,13 +860,27 @@ class AccountRotator:
                             return a
                 return candidates[0][0]
 
-            # 多维软打分选优
+            from aistudio_api.infrastructure.gateway.model_defaults import (
+                get_configured_rotator_settings,
+            )
+
+            strategy = (
+                str(get_configured_rotator_settings().get("strategy") or "sticky")
+                .strip()
+                .lower()
+            )
+            # 多维软打分选优；round_robin 时附加最近分派序号作为均衡轮转决胜键
             best_account, _ = min(
                 valid_candidates,
-                key=lambda item: self._score_candidate(
-                    item[0], item[1], model, current_account_id
+                key=lambda item: (
+                    self._score_candidate(item[0], item[1], model, current_account_id),
+                    self._last_dispatch_seq.get(item[0].id, 0)
+                    if strategy != "sticky"
+                    else 0,
                 ),
             )
+            if strategy != "sticky":
+                self.record_dispatched(best_account.id)
             if current_account_id and best_account.id != current_account_id:
                 logger.debug(
                     "调度选中候选账号: %s -> %s, model=%s, tier=%s",
@@ -849,11 +906,18 @@ class AccountRotator:
         self,
         account_id: str,
         model: str | None = None,
+        *,
+        daily: bool = False,
     ) -> None:
         if account_id not in self._stats:
             self._stats[account_id] = AccountStats(account_id=account_id)
-        self._stats[account_id].record_rate_limited(model)
-        logger.warning("账号 %s 触发 429 限流: model=%s", account_id, model or "all")
+        self._stats[account_id].record_rate_limited(model, daily=daily)
+        logger.warning(
+            "账号 %s 触发 429 限流: model=%s, daily=%s",
+            account_id,
+            model or "all",
+            daily,
+        )
         self.save_state()
 
     def record_error(self, account_id: str, model: str | None = None) -> None:

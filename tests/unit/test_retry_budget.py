@@ -17,6 +17,7 @@ from aistudio_api.api.schemas import GeminiGenerateContentRequest
 from aistudio_api.application import api_service_gemini as gemini
 from aistudio_api.domain.errors import (
     AuthError,
+    RequestError,
     SessionExpiredError,
     StaleSessionError,
     TransportError,
@@ -448,3 +449,68 @@ async def test_emitted_signature_prevents_transport_replay(request_runtime):
     assert payloads[-1]["error"]["code"] == 502
     assert request_runtime.client.stream_generate_content.call_count == 1
     request_runtime.switch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_transient_503_retries_across_accounts_and_bare_timeout_retries(
+    request_runtime, stream
+):
+    output = ModelOutput(candidates=[Candidate(text="recovered_ok", finish_reason=1)])
+    _set_outcomes(
+        request_runtime.client,
+        [
+            RequestError(503, "Service temporarily overloaded"),
+            TimeoutError(),
+            output,
+        ],
+    )
+
+    result = await _invoke(request_runtime, stream)
+    if stream:
+        assert isinstance(result, list)
+        assert any("recovered_ok" in json.dumps(p) for p in result)
+        assert all("error" not in p for p in result)
+    else:
+        assert isinstance(result, GeminiGenerateContentResponse)
+        assert result.candidates[0].content.parts[0].text == "recovered_ok"
+    assert _generation_calls(request_runtime.client, stream) == 3
+    assert request_runtime.switch.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_transient_503_exhaustion_preserves_503_status(request_runtime, stream):
+    _set_outcomes(
+        request_runtime.client,
+        [RequestError(503, "Model overloaded")],
+    )
+
+    error = await _error(request_runtime, stream)
+    assert error["code"] == 503
+    assert "Model overloaded" in str(error["message"])
+    assert _generation_calls(request_runtime.client, stream) == gemini.MAX_RETRIES
+    assert request_runtime.switch.await_count == gemini.MAX_RETRIES - 1
+    request_runtime.record.assert_called_once_with("models/synthetic-model", "errors")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("status_code", [429, 503])
+async def test_ensure_active_account_http_exception_not_converted_to_500(
+    request_runtime, monkeypatch, stream, status_code
+):
+    monkeypatch.setattr(
+        gemini,
+        "ensure_active_account",
+        AsyncMock(
+            side_effect=HTTPException(
+                status_code,
+                detail={"message": "pool exhausted", "type": "unavailable"},
+            )
+        ),
+    )
+
+    error = await _error(request_runtime, stream)
+    assert error["code"] == status_code
+    assert error["message"] == "pool exhausted"

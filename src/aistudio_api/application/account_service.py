@@ -256,7 +256,7 @@ class AccountService:
                         and is_current_ctx
                         and (
                             str(auth_path) == str(active_file)
-                            or any(uid in str(active_file) for uid in updated_ids)
+                            or Path(str(active_file)).parent.name in updated_ids
                         )
                     ):
                         active_ctx.cookies.update(cookies)

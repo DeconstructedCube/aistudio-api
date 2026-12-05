@@ -226,3 +226,67 @@ async def test_create_duplicate_api_key_returns_409(tmp_path, monkeypatch):
                 "/api-keys", json={"name": "k2", "key": "sk-dup-test-key"}
             )
             assert r2.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_rotation_mode_reflects_config_and_force_next_switches_away(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from aistudio_api.api.state import runtime_state
+    from aistudio_api.application.account_rotator import AccountRotator
+    from aistudio_api.application.account_service import AccountService
+    from aistudio_api.infrastructure.account.account_store import AccountStore
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        invalidate_config_cache,
+    )
+    from aistudio_api.infrastructure.gateway.session import GatewaySession
+
+    cfg = tmp_path / "rot_mode.yaml"
+    cfg.write_text("rotator:\n  strategy: round_robin\n", encoding="utf-8")
+    monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(cfg))
+    invalidate_config_cache()
+
+    store = AccountStore(accounts_dir=tmp_path / "rot_accounts")
+    svc = AccountService(store)
+    acc1 = svc.save_account_from_cookies(
+        name="Acc 1",
+        email="a1@example.test",
+        storage_state={"cookies": [{"name": "SID", "value": "s1"}]},
+    )
+    acc2 = svc.save_account_from_cookies(
+        name="Acc 2",
+        email="a2@example.test",
+        storage_state={"cookies": [{"name": "SID", "value": "s2"}]},
+    )
+    session = GatewaySession()
+    await svc.activate_account(acc1.id, session)
+    client_mock = MagicMock()
+    client_mock.session = session
+    rotator = AccountRotator(store)
+
+    orig = (runtime_state.account_service, runtime_state.rotator, runtime_state.client)
+    runtime_state.account_service = svc
+    runtime_state.rotator = rotator
+    runtime_state.client = client_mock
+    try:
+        async with _client() as http_client:
+            rot_resp = await http_client.get("/rotation")
+            assert rot_resp.status_code == 200
+            assert rot_resp.json()["mode"] == "round_robin"
+
+            next_resp = await http_client.post("/rotation/next")
+            assert next_resp.status_code == 200
+            assert next_resp.json()["account"]["id"] == acc2.id
+
+            svc.toggle_account_enabled(acc1.id, False)
+            only_one_resp = await http_client.post("/rotation/next")
+            assert only_one_resp.status_code == 409
+    finally:
+        (
+            runtime_state.account_service,
+            runtime_state.rotator,
+            runtime_state.client,
+        ) = orig
+        invalidate_config_cache()

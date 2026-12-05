@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import codecs
-import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
@@ -35,22 +34,6 @@ from aistudio_api.infrastructure.gateway.wire_spec import (
 from aistudio_api.infrastructure.utils.logger import get_logger
 
 logger = get_logger("streaming")
-
-
-def _summarize_error_body(raw_response: str, limit: int = 500) -> str:
-    text = raw_response.strip()
-    if not text:
-        return ""
-
-    try:
-        payload = json.loads(text)
-        compact = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    except json.JSONDecodeError:
-        compact = " ".join(text.split())
-
-    if len(compact) > limit:
-        return compact[:limit] + "..."
-    return compact
 
 
 class StreamingGateway:
@@ -252,17 +235,7 @@ class StreamingGateway:
                 "stream ended before HTTP response status arrived (connection failed)"
             )
         if status_code != 200:
-            detail = _summarize_error_body(raw_response)
-            if (
-                status_code in (401, 403, 429)
-                or "[,[" in raw_response
-                or "[null,[" in raw_response
-                or raw_response.lstrip().startswith("[,")
-            ):
-                raise classify_error(status_code, raw_response)
-            if detail:
-                raise RequestError(status_code, detail)
-            raise RequestError(status_code, "")
+            raise classify_error(status_code, raw_response)
         if not has_received_chunks:
             raise TransportError(
                 "stream ended before any data arrived (connection truncated)"

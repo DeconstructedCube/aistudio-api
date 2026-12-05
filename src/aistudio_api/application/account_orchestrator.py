@@ -116,6 +116,32 @@ async def _ensure_bound_account(
     return True
 
 
+def _resolve_model_tier_constraints(
+    model: str | None,
+) -> tuple[str, tuple[str, ...], set[str]]:
+    """解析目标模型所需订阅层级、候选白名单与小写匹配集合。"""
+    if not model:
+        return "Free", (), set()
+    from aistudio_api.infrastructure.account.cookie_parser import normalize_benefit_tier
+    from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
+
+    if not model_discovery.is_paid_model(model):
+        return "Free", (), set()
+    req_tier = model_discovery.get_required_tier(model)
+    raw_tiers = model_discovery.get_required_tiers(model)
+    if raw_tiers:
+        req_tiers = tuple(raw_tiers)
+        allowed_keys = {normalize_benefit_tier(t).lower() for t in req_tiers}
+        return req_tier, req_tiers, allowed_keys
+    if req_tier == "Pro":
+        req_tiers = ("Pro", "Ultra", "Ultra_20X")
+        return req_tier, req_tiers, {"pro", "ultra", "ultra_20x"}
+    if req_tier in ("Ultra", "Ultra_20X"):
+        req_tiers = ("Ultra", "Ultra_20X")
+        return req_tier, req_tiers, {"ultra", "ultra_20x"}
+    return req_tier, (), set()
+
+
 async def try_switch_account(
     model: str | None = None,
     failed_account_id: str | None = None,
@@ -128,21 +154,14 @@ async def try_switch_account(
     global _last_switch_time
     entry_time = time.time()
 
-    if model and not required_tiers:
-        from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
-
-        tiers = model_discovery.get_required_tiers(model)
-        if tiers:
-            required_tiers = tuple(tiers)
-
     from aistudio_api.infrastructure.account.cookie_parser import normalize_benefit_tier
 
-    allowed_tier_keys = (
-        {normalize_benefit_tier(t).lower() for t in required_tiers}
-        if required_tiers
-        else set()
-    )
-
+    if required_tiers:
+        allowed_tier_keys = {normalize_benefit_tier(t).lower() for t in required_tiers}
+    else:
+        _, inferred_tiers, allowed_tier_keys = _resolve_model_tier_constraints(model)
+        if inferred_tiers:
+            required_tiers = inferred_tiers
     # 乐观快速预检：若无需记录永久失效/短时隔离，且当前活跃账号已被并发请求切换至健康状态，直接免锁复用
     if failed_account_id and not is_session_expired:
         rotator = runtime_state.rotator
@@ -273,7 +292,26 @@ async def try_switch_account(
                     model,
                     failed_account_id,
                 )
-            _clear_gateway_context()
+            cur_stats = (
+                rotator.get_account_stats(current_active.id)
+                if current_active is not None
+                else None
+            )
+            cur_wrong_tier = bool(
+                allowed_tier_keys
+                and current_active is not None
+                and normalize_benefit_tier(current_active.tier).lower()
+                not in allowed_tier_keys
+            )
+            # 仅当当前会话本身不可用（无账号、禁用、失效或订阅不足）时清空会话；
+            # 仅在目标 model 上触发 429 冷却时保留会话供其他可用模型继续复用。
+            if (
+                current_active is None
+                or not current_active.enabled
+                or (cur_stats is not None and cur_stats.session_expired)
+                or cur_wrong_tier
+            ):
+                _clear_gateway_context()
             return False
 
         if (
@@ -283,8 +321,8 @@ async def try_switch_account(
         ):
             activated = await _ensure_bound_account(next_account.id, force_refresh=True)
             if activated:
-                rotator.clear_cooldown(next_account.id, model=model)
                 _last_switch_time = time.time()
+                rotator.record_dispatched(next_account.id)
                 logger.info(
                     "切换账号: %s -> %s (tier=%s), model=%s",
                     current_id,
@@ -301,7 +339,7 @@ async def try_switch_account(
             _clear_gateway_context()
             return False
 
-        # 单账号模式或所有其他账号均不可用时（非登录态失效，如偶发 403 鉴权波动），如果指定了 failed_account_id，强制刷新当前会话
+        # 单账号模式或所有其他账号均不可用时（非登录态失效，如偶发 403/传输抖动），强制刷新当前会话
         if failed_account_id and failed_account_id == current_id:
             logger.info(
                 "无其他备用账号，重置当前会话: account=%s",
@@ -309,7 +347,7 @@ async def try_switch_account(
             )
             activated = await _ensure_bound_account(current_id, force_refresh=True)
             if activated:
-                rotator.clear_cooldown(current_id, model=model)
+                rotator.clear_auth_errors(current_id)
                 _last_switch_time = time.time()
             return activated
         if (
@@ -349,79 +387,141 @@ async def _resolve_active_session_context() -> SessionContext | None:
     return None
 
 
+def _raise_no_available_account_error(
+    model: str | None,
+    req_tier: str,
+    allowed_tiers: set[str],
+) -> None:
+    """区分付费订阅缺失(403)、全员 429 冷却(429)、全员失效(401)与无可用账号(503)。"""
+    from fastapi import HTTPException
+
+    from aistudio_api.infrastructure.account.cookie_parser import normalize_benefit_tier
+
+    account_svc = runtime_state.account_service
+    rotator = runtime_state.rotator
+    accounts = account_svc.list_accounts() if account_svc else []
+    matching_accounts = [
+        acc
+        for acc in accounts
+        if not allowed_tiers
+        or normalize_benefit_tier(acc.tier).lower() in allowed_tiers
+    ]
+    enabled_pool = [acc for acc in matching_accounts if acc.enabled]
+    if allowed_tiers and not enabled_pool:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "message": f"模型 '{model}' 需要 Google AI Studio {req_tier} 订阅，当前账号池中无就绪的付费账号。",
+                "type": "permission_denied",
+            },
+        )
+    if rotator is not None and enabled_pool:
+        cooling_remaining: list[float] = []
+        expired_count = 0
+        for acc in enabled_pool:
+            stats = rotator.get_account_stats(acc.id)
+            if stats is None:
+                continue
+            if stats.session_expired:
+                expired_count += 1
+            elif not stats.is_available(model):
+                cooling_remaining.append(stats.get_cooldown_remaining(model))
+        if cooling_remaining:
+            min_cd = min(cooling_remaining)
+            retry_after = str(max(1, int(min_cd)))
+            if min_cd > 600:
+                msg = (
+                    f"All accounts reached daily quota for model '{model or 'default'}'. "
+                    "Quota resets at 00:00 PST."
+                )
+            else:
+                msg = (
+                    f"Rate limit exceeded (HTTP 429, retry after ~{retry_after}s): "
+                    "all eligible accounts are cooling down"
+                )
+            raise HTTPException(
+                status_code=429,
+                detail={"message": msg, "type": "rate_limit_exceeded"},
+                headers={"Retry-After": retry_after},
+            )
+        if expired_count == len(enabled_pool):
+            raise HTTPException(
+                status_code=401,
+                detail={
+                    "message": "All accounts have expired sessions. Please import fresh cookies.",
+                    "type": "auth_error",
+                },
+            )
+    if allowed_tiers:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "message": f"模型 '{model}' 需要 Google AI Studio {req_tier} 订阅，当前账号池中无就绪的付费账号。",
+                "type": "permission_denied",
+            },
+        )
+    raise HTTPException(503, detail="No available accounts for this request.")
+
+
 async def ensure_active_account(
     attempt: int, model: str | None = None
 ) -> SessionContext | None:
-    """每次尝试核对真实会话绑定并返回 SessionContext 快照，权益不足时抢切，无可用账号时立即拒绝。"""
-    from fastapi import HTTPException
+    """每次尝试核对真实会话绑定并返回 SessionContext 快照，权益不足时抢切，并遵循调度策略轮转。"""
+    from aistudio_api.infrastructure.account.cookie_parser import normalize_benefit_tier
 
     account_svc = runtime_state.account_service
     rotator = runtime_state.rotator
     current = account_svc.get_active_account() if account_svc else None
-    allowed_tiers: set[str] | None = None
+    req_tier, req_tiers, allowed_tiers = _resolve_model_tier_constraints(model)
 
-    # 核心拦截：检测目标模型是否为 Paid 模型且当前账号层级不满足要求（含重试期间被并发请求切到 Free 的场景）
-    if model:
-        from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
-
-        if model_discovery.is_paid_model(model):
-            req_tier = model_discovery.get_required_tier(model)
-            req_tiers = model_discovery.get_required_tiers(model)
-            from aistudio_api.infrastructure.account.cookie_parser import (
-                normalize_benefit_tier,
+    # 核心拦截：检测目标模型是否为 Paid 模型且当前账号层级不满足要求
+    if allowed_tiers:
+        cur_tier = normalize_benefit_tier(current.tier if current else None)
+        if not current or cur_tier.lower() not in allowed_tiers:
+            logger.info(
+                "模型 %s 要求 %s 订阅，当前账号 %s (%s)，切换至对应等级账号",
+                model,
+                req_tier,
+                current.id if current else "none",
+                cur_tier,
             )
-
-            allowed_tiers = (
-                {normalize_benefit_tier(t).lower() for t in req_tiers}
-                if req_tiers
-                else (
-                    {"pro", "ultra", "ultra_20x"}
-                    if req_tier == "Pro"
-                    else {"ultra", "ultra_20x"}
-                )
+            switched = await try_switch_account(
+                model=model,
+                required_tiers=req_tiers,
             )
-            cur_tier = normalize_benefit_tier(current.tier if current else None)
-            if not current or cur_tier.lower() not in allowed_tiers:
-                logger.info(
-                    "模型 %s 要求 %s 订阅，当前账号 %s (%s)，切换至对应等级账号",
+            if not switched:
+                logger.warning(
+                    "模型 %s 要求 %s 订阅，当前无可用对应等级账号",
                     model,
                     req_tier,
-                    current.id if current else "none",
-                    cur_tier,
                 )
-                switched = await try_switch_account(
-                    model=model,
-                    required_tiers=tuple(req_tiers)
-                    if req_tiers
-                    else tuple(allowed_tiers),
-                )
-                if not switched:
-                    logger.warning(
-                        "模型 %s 要求 %s 订阅，当前无可用对应等级账号",
-                        model,
-                        req_tier,
-                    )
-                    raise HTTPException(
-                        status_code=403,
-                        detail={
-                            "message": f"模型 '{model}' 需要 Google AI Studio {req_tier} 订阅，当前账号池中无就绪的付费账号。",
-                            "type": "permission_denied",
-                        },
-                    )
-                return await _resolve_active_session_context()
+                _raise_no_available_account_error(model, req_tier, allowed_tiers)
+            return await _resolve_active_session_context()
 
     if (
         current is not None
         and rotator is not None
         and rotator.is_account_available(current.id, model=model)
     ):
+        # 首次尝试按配置策略（sticky / round_robin / 配额阈值）评估是否需要轮转账号
+        if attempt == 0:
+            preferred = await rotator.get_next_account(
+                model=model,
+                current_account_id=current.id,
+                required_tiers=req_tiers or None,
+            )
+            if preferred is not None and preferred.id != current.id:
+                async with _get_switch_lock():
+                    if rotator.is_account_available(
+                        preferred.id, model=model
+                    ) and await _ensure_bound_account(preferred.id, force_refresh=True):
+                        rotator.record_dispatched(preferred.id)
+                        return await _resolve_active_session_context()
+
         if _is_session_bound_to_account(current.id):
+            rotator.record_dispatched(current.id)
             return await _resolve_active_session_context()
         async with _get_switch_lock():
-            from aistudio_api.infrastructure.account.cookie_parser import (
-                normalize_benefit_tier,
-            )
-
             # 等锁期间目标可能变化，只为最新且可用的注册表目标同步凭据。
             current = account_svc.get_active_account() if account_svc else None
             if (
@@ -438,13 +538,16 @@ async def ensure_active_account(
                     attempt + 1,
                 )
                 if await _ensure_bound_account(current.id):
+                    rotator.record_dispatched(current.id)
                     return await _resolve_active_session_context()
                 # 当前账号凭据损坏时退出锁，继续尝试健康备用账号。
 
     if not await try_switch_account(
-        model=model, failed_account_id=current.id if current else None
+        model=model,
+        failed_account_id=current.id if current else None,
+        required_tiers=req_tiers or None,
     ):
-        raise HTTPException(503, detail="No available accounts for this request.")
+        _raise_no_available_account_error(model, req_tier, allowed_tiers)
     return await _resolve_active_session_context()
 
 
@@ -453,6 +556,8 @@ def record_rotator_event(
     model: str | None = None,
     usage: dict[str, object] | None = None,
     account_id: str | None = None,
+    *,
+    daily: bool = False,
 ) -> None:
     """记录指定账号事件；未指定时沿用活跃账号，显式未知目标不能回退。"""
     rotator = runtime_state.rotator
@@ -474,7 +579,10 @@ def record_rotator_event(
     if event == "success":
         rotator.record_success(target_account_id, model=model, usage=usage)
     elif event == "rate_limited":
-        rotator.record_rate_limited(target_account_id, model=model)
+        if daily:
+            rotator.record_rate_limited(target_account_id, model=model, daily=True)
+        else:
+            rotator.record_rate_limited(target_account_id, model=model)
     elif event == "auth_error":
         rotator.record_auth_error(target_account_id, model=model)
     elif event == "error":

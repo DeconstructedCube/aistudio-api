@@ -16,6 +16,7 @@ from aistudio_api.application.account_service import AccountService
 from aistudio_api.domain.errors import (
     AccountRestrictedError,
     AccountVerificationRequiredError,
+    RegionNotSupportedError,
     classify_error,
 )
 from aistudio_api.domain.models import Candidate, ModelOutput
@@ -220,3 +221,101 @@ async def test_verification_required_no_backup_raises_403(
     assert exc_info.value.status_code == 403
     reloaded = service.get_account(acc.id)
     assert reloaded is not None and reloaded.enabled is False
+
+
+def test_classify_error_separates_region_restriction_from_account_restriction() -> None:
+    err_region_url = classify_error(
+        403,
+        "AI Studio 不支持当前出口地区或账户，为该账户或全局代理换用支持地区的出口: url=https://aistudio.google.com/docs/available-regions",
+    )
+    assert isinstance(err_region_url, RegionNotSupportedError)
+    assert not isinstance(err_region_url, AccountRestrictedError)
+
+    err_region_rpc = classify_error(
+        400,
+        '[,[3,"User location is not supported for the API use."]]',
+    )
+    assert isinstance(err_region_rpc, RegionNotSupportedError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_region_restriction_never_disables_accounts_or_penalizes_auth(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+) -> None:
+    from aistudio_api.application import account_orchestrator
+    from aistudio_api.infrastructure.waa.daemon import LocalSignerProcess
+    from aistudio_api.infrastructure.waa.signer import LocalIpcProofSigner
+
+    fake_proc = MagicMock(spec=LocalSignerProcess)
+    fake_proc.request = AsyncMock(
+        return_value={
+            "id": 1,
+            "ok": False,
+            "error": "AI Studio 不支持当前出口地区或账户，为该账户或全局代理换用支持地区的出口: url=https://aistudio.google.com/docs/available-regions",
+        }
+    )
+    signer = LocalIpcProofSigner(process=fake_proc)
+    with pytest.raises(RegionNotSupportedError):
+        await signer.mint_proof(cookies={"SAPISID": "sap"}, auth_user="0", prompt="hi")
+
+    store = AccountStore(accounts_dir=tmp_path / "accounts_region")
+    service = AccountService(store)
+    acc1 = service.save_account_from_cookies(
+        name="Acc 1",
+        email="a1@example.test",
+        storage_state={"cookies": [{"name": "SID", "value": "sid1"}]},
+        cookie_id="cid_1",
+    )
+    acc2 = service.save_account_from_cookies(
+        name="Acc 2",
+        email="a2@example.test",
+        storage_state={"cookies": [{"name": "SID", "value": "sid2"}]},
+        cookie_id="cid_2",
+    )
+    session = GatewaySession()
+    await service.activate_account(acc1.id, session)
+    rotator = AccountRotator(store)
+
+    client = MagicMock(spec=AIStudioClient)
+    client.session = session
+    client.prepare_request = AsyncMock(
+        side_effect=RegionNotSupportedError(
+            "当前出口节点地区不受 AI Studio 支持: available-regions"
+        )
+    )
+
+    monkeypatch.setattr(gemini.runtime_state, "account_service", service)
+    monkeypatch.setattr(gemini.runtime_state, "rotator", rotator)
+    monkeypatch.setattr(gemini.runtime_state, "client", client)
+    monkeypatch.setattr(account_orchestrator, "_last_switch_time", 0.0)
+
+    req = GeminiGenerateContentRequest.model_validate(
+        {"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}
+    )
+    if stream:
+        resp = await gemini.handle_gemini_generate_content(
+            "gemini-3.8-flash", req, client, stream=True
+        )
+        assert isinstance(resp, StreamingResponse)
+        chunks = [
+            c if isinstance(c, str) else bytes(c).decode("utf-8")
+            async for c in resp.body_iterator
+        ]
+        assert '"code": 403' in "".join(chunks)
+    else:
+        with pytest.raises(HTTPException) as exc_info:
+            await gemini.handle_gemini_generate_content(
+                "gemini-3.8-flash", req, client, stream=False
+            )
+        assert exc_info.value.status_code == 403
+
+    assert client.prepare_request.await_count == 1
+    r1 = service.get_account(acc1.id)
+    r2 = service.get_account(acc2.id)
+    assert r1 is not None and r1.enabled is True
+    assert r2 is not None and r2.enabled is True
+    st1 = rotator.get_account_stats(acc1.id)
+    assert st1 is not None and st1.auth_errors == 0 and not st1.session_expired

@@ -49,6 +49,7 @@ from aistudio_api.domain.errors import (
     AccountVerificationRequiredError,
     AistudioError,
     AuthError,
+    RegionNotSupportedError,
     RequestError,
     SessionExpiredError,
     StaleSessionError,
@@ -137,10 +138,11 @@ def _record_request_rotator_event(
     model: str,
     request_ctx: SessionContext | None,
     usage: dict[str, object] | None = None,
+    daily: bool = False,
 ) -> None:
     """只记录本次请求的当前代际账号，未知或已删除来源不影响新活跃账号。"""
     if request_ctx is None:
-        record_rotator_event(event, model=model, usage=usage)
+        record_rotator_event(event, model=model, usage=usage, daily=daily)
         return
     if not request_ctx.auth_file:
         return
@@ -153,7 +155,12 @@ def _record_request_rotator_event(
         or not _is_request_generation_current(request_ctx)
     ):
         return
-    record_rotator_event(event, model=model, usage=usage, account_id=account_id)
+    if daily:
+        record_rotator_event(
+            event, model=model, usage=usage, account_id=account_id, daily=True
+        )
+    else:
+        record_rotator_event(event, model=model, usage=usage, account_id=account_id)
 
 
 def _is_prepared_binding_current(prepared: PreparedRequest) -> bool:
@@ -244,6 +251,52 @@ class Auth403RetryManager:
         self.current_prepared: PreparedRequest | None = None
         self.pinned_ctx: SessionContext | None = None
         self.force_recreate_signer: bool = False
+
+    def resolve_pinned_context(self, client: AIStudioClient) -> SessionContext | None:
+        """校验并在重签阶段刷新 pinned_ctx，账号被禁用/换代/改级后立即失效。"""
+        ctx = self.pinned_ctx
+        if ctx is None:
+            return None
+        account_svc = runtime_state.account_service
+        if account_svc is not None and ctx.auth_file:
+            acc_id = Path(ctx.auth_file).parent.name
+            acc = account_svc.get_account(acc_id)
+            if (
+                acc is None
+                or not acc.enabled
+                or not account_svc.is_cookie_generation_current(acc_id, ctx.cookie_id)
+                or ctx.auth_user != acc.auth_user
+            ):
+                self.pinned_ctx = None
+                self.current_prepared = None
+                return None
+            from aistudio_api.infrastructure.account.cookie_parser import (
+                load_cookies_from_auth_file,
+                normalize_benefit_tier,
+            )
+
+            if normalize_benefit_tier(ctx.tier) != normalize_benefit_tier(acc.tier):
+                self.pinned_ctx = None
+                self.current_prepared = None
+                return None
+            session = getattr(client, "session", None)
+            active_ctx = (
+                getattr(session, "active_context", None)
+                if session is not None
+                else None
+            )
+            if (
+                isinstance(active_ctx, SessionContext)
+                and active_ctx.auth_file == ctx.auth_file
+                and active_ctx.cookie_id == ctx.cookie_id
+                and active_ctx.cookies
+            ):
+                ctx.cookies.update(active_ctx.cookies)
+            else:
+                disk_cookies = load_cookies_from_auth_file(ctx.auth_file)
+                if disk_cookies:
+                    ctx.cookies.update(disk_cookies)
+        return ctx
 
     @staticmethod
     def _diagnostic_context(
@@ -371,10 +424,12 @@ class Auth403RetryManager:
             logger.error(
                 "HTTP 403 且无可用备用账号，停止重试: model=%s, %s", model, diag
             )
+            runtime_state.record(model, "errors")
             raise HTTPException(
                 403, detail={"message": str(exc), "type": "auth_error"}
             ) from exc
 
+        runtime_state.record(model, "errors")
         raise HTTPException(
             403, detail={"message": str(exc), "type": "auth_error"}
         ) from exc
@@ -474,6 +529,10 @@ def classify_gemini_error_payload(exc: Exception) -> tuple[int, str, str]:
             "All accounts have expired sessions. Please import fresh cookies.",
             "UNAUTHENTICATED",
         )
+    if isinstance(exc, RegionNotSupportedError):
+        return 403, str(exc), "PERMISSION_DENIED"
+    if isinstance(exc, StaleSessionError):
+        return 503, str(exc), "UNAVAILABLE"
     if isinstance(exc, AuthError):
         return 403, str(exc), "PERMISSION_DENIED"
     if isinstance(exc, UsageLimitExceeded):
@@ -560,9 +619,26 @@ async def handle_attempt_exception(
             400, detail={"message": str(exc), "type": "bad_request"}
         ) from exc
 
+    if isinstance(exc, HTTPException):
+        raise exc
+
+    max_retries = _effective_max_retries()
+
+    if isinstance(exc, RegionNotSupportedError):
+        runtime_state.record(target_model, "errors")
+        logger.warning(
+            "出口节点地区受限 (未禁用账号 %s): model=%s, %s",
+            failed_id or "unknown",
+            target_model,
+            exc,
+        )
+        raise HTTPException(
+            403, detail={"message": str(exc), "type": "region_not_supported"}
+        ) from exc
+
     if isinstance(exc, SessionExpiredError):
         if not has_yielded_data and account_svc is not None and active_acc is not None:
-            # 遇到 401 时先探活会话并尝试轮换滚动 Cookie，若拿到新 PSIDTS 则原地重试
+            # 遇到 401 时先探活会话并尝试轮换滚动 Cookie，若拿到新凭据则原地重试
             try:
                 from aistudio_api.infrastructure.account.cookie_parser import (
                     load_cookies_from_auth_file,
@@ -595,7 +671,12 @@ async def handle_attempt_exception(
                             if isinstance(new_cookies, dict)
                             else ""
                         )
-                        if rot_res.get("ok") and after_ts and after_ts != before_ts:
+                        updated_names = rot_res.get("updated")
+                        rotated_any = bool(
+                            (after_ts and after_ts != before_ts)
+                            or (isinstance(updated_names, list) and updated_names)
+                        )
+                        if rot_res.get("ok") and rotated_any:
                             logger.info(
                                 "账号 %s 触发 401 后完成 Cookie 轮换，原地重试",
                                 active_acc.id,
@@ -607,19 +688,29 @@ async def handle_attempt_exception(
         if not _is_request_generation_current(request_ctx):
             return True
         logger.warning("账号登录态已失效: account=%s, %s", failed_id, exc)
-        if not has_yielded_data and await try_switch_account(
-            model=target_model,
-            failed_account_id=failed_id,
-            is_session_expired=True,
-            expected_cookie_id=request_ctx.cookie_id if request_ctx else None,
+        if (
+            not has_yielded_data
+            and attempt < max_retries - 1
+            and await try_switch_account(
+                model=target_model,
+                failed_account_id=failed_id,
+                is_session_expired=True,
+                expected_cookie_id=request_ctx.cookie_id if request_ctx else None,
+            )
         ):
-            max_retries = _effective_max_retries()
             logger.info("已切换账号重试 (%d/%d)", attempt + 1, max_retries)
             return True
+        if (
+            failed_id
+            and runtime_state.rotator is not None
+            and _is_request_generation_current(request_ctx)
+        ):
+            runtime_state.rotator.record_session_expired(failed_id, model=target_model)
+        runtime_state.record(target_model, "errors")
         raise HTTPException(
             401,
             detail={
-                "message": "All accounts encountered login redirect or expired sessions. Please import fresh cookies.",
+                "message": "All accounts have expired sessions. Please import fresh cookies.",
                 "type": "auth_error",
             },
         ) from exc
@@ -655,14 +746,18 @@ async def handle_attempt_exception(
                 disabled is not None and not disabled.enabled,
                 exc,
             )
-        if not has_yielded_data and await try_switch_account(
-            model=target_model,
-            failed_account_id=failed_id,
-            expected_cookie_id=request_ctx.cookie_id if request_ctx else None,
+        if (
+            not has_yielded_data
+            and attempt < max_retries - 1
+            and await try_switch_account(
+                model=target_model,
+                failed_account_id=failed_id,
+                expected_cookie_id=request_ctx.cookie_id if request_ctx else None,
+            )
         ):
-            max_retries = _effective_max_retries()
             logger.info("已切换账号重试 (%d/%d)", attempt + 1, max_retries)
             return True
+        runtime_state.record(target_model, "errors")
         raise HTTPException(
             403, detail={"message": str(exc), "type": "auth_error"}
         ) from exc
@@ -672,34 +767,44 @@ async def handle_attempt_exception(
         _record_request_rotator_event(
             "auth_error", model=target_model, request_ctx=request_ctx
         )
-
+        runtime_state.record(target_model, "errors")
         raise HTTPException(
             403, detail={"message": str(exc), "type": "auth_error"}
         ) from exc
 
     if isinstance(exc, UsageLimitExceeded):
+        upstream_detail = clean_upstream_error_message(str(exc))
+        is_daily_msg = is_daily_quota_message(upstream_detail)
         runtime_state.record(target_model, "rate_limited")
         _record_request_rotator_event(
-            "rate_limited", model=target_model, request_ctx=request_ctx
+            "rate_limited",
+            model=target_model,
+            request_ctx=request_ctx,
+            daily=is_daily_msg,
         )
-        upstream_detail = clean_upstream_error_message(str(exc))
         logger.warning(
-            "账号触发 429 限流: model=%s, detail=%s", target_model, upstream_detail
+            "账号触发 429 限流: model=%s, daily=%s, detail=%s",
+            target_model,
+            is_daily_msg,
+            upstream_detail,
         )
-        if not has_yielded_data and await try_switch_account(
-            model=target_model, failed_account_id=failed_id
+        if (
+            not has_yielded_data
+            and attempt < max_retries - 1
+            and await try_switch_account(
+                model=target_model, failed_account_id=failed_id
+            )
         ):
             logger.warning(
                 "触发 429 限流，切换账号重试 (%d/%d): model=%s",
                 attempt + 1,
-                _effective_max_retries(),
+                max_retries,
                 target_model,
             )
             return True
         cooldown_remaining = active_account_cooldown_remaining(failed_id, target_model)
         is_daily_quota = (
-            is_daily_quota_message(upstream_detail)
-            or cooldown_remaining > SHORT_RATE_LIMIT_COOLDOWN_SECONDS
+            is_daily_msg or cooldown_remaining > SHORT_RATE_LIMIT_COOLDOWN_SECONDS
         )
         if is_daily_quota:
             message = (
@@ -722,23 +827,30 @@ async def handle_attempt_exception(
             int(cooldown_remaining),
             is_daily_quota,
         )
+        headers = (
+            {"Retry-After": str(max(1, int(cooldown_remaining)))}
+            if cooldown_remaining > 0
+            else None
+        )
         raise HTTPException(
             429,
             detail={"message": message, "type": "rate_limit_exceeded"},
+            headers=headers,
         ) from exc
 
     if (
         isinstance(exc, RequestError)
         and exc.status == 204
-        and attempt == 0
         and not has_yielded_data
+        and attempt < max_retries - 1
     ):
-        logger.warning("收到上游 204 空响应，立即重试")
+        logger.warning(
+            "收到上游 204 空响应，立即重试 (%d/%d)", attempt + 1, max_retries
+        )
         return True
 
     # 针对 Google 上游偶发且完全随机的 RPC 路由 404 (Ambiguous request for service '' and method '/GenerativeService.*')：
     # 此报错为上游端点偶发抖动，在未产生输出时当场立即重试（严禁切号以防浪费配额，其他 404 严格按原样报错抛出）
-    max_retries = _effective_max_retries()
     if (
         is_transient_rpc_error(exc)
         and not has_yielded_data
@@ -776,6 +888,23 @@ async def handle_attempt_exception(
     if isinstance(exc, RequestError):
         clean_msg = clean_upstream_error_message(str(exc))
         status_code = exc.status if exc.status > 0 else 500
+        if status_code in (500, 502, 503, 504):
+            if not has_yielded_data and attempt < max_retries - 1:
+                logger.warning(
+                    "上游临时服务端错误 (HTTP %d)，切换账号重试 (%d/%d): %s",
+                    status_code,
+                    attempt + 1,
+                    max_retries,
+                    clean_msg,
+                )
+                if await try_switch_account(
+                    model=target_model, failed_account_id=failed_id
+                ):
+                    return True
+            runtime_state.record(target_model, "errors")
+            _record_request_rotator_event(
+                "error", model=target_model, request_ctx=request_ctx
+            )
         error_type = (
             "bad_request"
             if status_code == 400
@@ -828,7 +957,7 @@ async def _do_generate_content(
         try:
             normalized = normalize_gemini_request(req, model_path)
             ensured_ctx = await ensure_active_account(attempt, model=model_path)
-            effective_ctx = auth_manager.pinned_ctx or (
+            effective_ctx = auth_manager.resolve_pinned_context(client) or (
                 ensured_ctx
                 if isinstance(ensured_ctx, SessionContext)
                 else _request_context_snapshot(client)
@@ -1212,6 +1341,9 @@ async def _iter_events_with_keepalive(
                 next_task = None
                 yield item
             except TimeoutError:
+                if next_task.done():
+                    next_task = None
+                    raise
                 yield ("_keepalive", None)
             except StopAsyncIteration:
                 next_task = None
@@ -1265,7 +1397,7 @@ def _build_gemini_streaming_response(
                     ensured_ctx = await ensure_active_account(
                         stream_attempt, model=model_path
                     )
-                    effective_ctx = auth_manager.pinned_ctx or (
+                    effective_ctx = auth_manager.resolve_pinned_context(client) or (
                         ensured_ctx
                         if isinstance(ensured_ctx, SessionContext)
                         else _request_context_snapshot(client)
@@ -1503,14 +1635,15 @@ async def handle_gemini_decisions(
     for attempt in range(total_attempts):
         if ordinary_attempt >= max_retries:
             break
-        ensured_ctx = await ensure_active_account(attempt, model=norm_model)
-        effective_ctx = auth_manager.pinned_ctx or (
-            ensured_ctx
-            if isinstance(ensured_ctx, SessionContext)
-            else _request_context_snapshot(client)
-        )
-        request_ctx: SessionContext = effective_ctx
+        request_ctx: SessionContext | None = None
         try:
+            ensured_ctx = await ensure_active_account(attempt, model=norm_model)
+            effective_ctx = auth_manager.resolve_pinned_context(client) or (
+                ensured_ctx
+                if isinstance(ensured_ctx, SessionContext)
+                else _request_context_snapshot(client)
+            )
+            request_ctx = effective_ctx
             logger.info(
                 "Decisions 请求: model=%s, questions=%d, 尝试=%d/%d",
                 norm_model,
