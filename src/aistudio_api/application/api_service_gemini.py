@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import math
+import os
+import random
 import re
 import time
 from collections.abc import AsyncGenerator
@@ -37,6 +41,7 @@ from aistudio_api.application.account_orchestrator import (
     MAX_RETRIES,
     ensure_active_account,
     get_max_retries,
+    preflight_check_account_availability,
     record_rotator_event,
     try_switch_account,
 )
@@ -86,6 +91,56 @@ def _effective_max_retries() -> int:
     if MAX_RETRIES != 5:
         return max(1, int(MAX_RETRIES))
     return get_max_retries()
+
+
+def _same_account_5xx_max_retries() -> int:
+    """Resolve single-account 5xx retry cap from environment (default 2, min 0)."""
+    raw = os.getenv("AISTUDIO_SAME_ACCOUNT_5XX_MAX_RETRIES")
+    if raw is not None and raw.strip():
+        try:
+            return max(0, int(raw.strip()))
+        except ValueError:
+            pass
+    return 2
+
+
+def _same_account_5xx_backoff_base() -> float:
+    """Resolve single-account 5xx exponential backoff base seconds (default 2.0, min 0.0)."""
+    raw = os.getenv("AISTUDIO_SAME_ACCOUNT_5XX_BACKOFF_BASE_SECONDS")
+    if raw is not None and raw.strip():
+        try:
+            val = float(raw.strip())
+            if math.isfinite(val):
+                return max(0.0, val)
+        except ValueError:
+            pass
+    return 2.0
+
+
+async def _try_switch_for_5xx(
+    *,
+    model: str,
+    failed_account_id: str | None,
+    allow_same_account_reset: bool,
+) -> bool:
+    """Call try_switch_account with allow_same_account_reset when supported by stub."""
+    try:
+        params = inspect.signature(try_switch_account).parameters
+        accepts_kw = "allow_same_account_reset" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts_kw = True
+    if accepts_kw:
+        return await try_switch_account(
+            model=model,
+            failed_account_id=failed_account_id,
+            allow_same_account_reset=allow_same_account_reset,
+        )
+    return await try_switch_account(
+        model=model,
+        failed_account_id=failed_account_id,
+    )
 
 
 def _request_context_snapshot(client: AIStudioClient) -> SessionContext:
@@ -139,10 +194,20 @@ def _record_request_rotator_event(
     request_ctx: SessionContext | None,
     usage: dict[str, object] | None = None,
     daily: bool = False,
+    retry_after_seconds: float | None = None,
 ) -> None:
     """只记录本次请求的当前代际账号，未知或已删除来源不影响新活跃账号。"""
     if request_ctx is None:
-        record_rotator_event(event, model=model, usage=usage, daily=daily)
+        if retry_after_seconds is not None:
+            record_rotator_event(
+                event,
+                model=model,
+                usage=usage,
+                daily=daily,
+                retry_after_seconds=retry_after_seconds,
+            )
+        else:
+            record_rotator_event(event, model=model, usage=usage, daily=daily)
         return
     if not request_ctx.auth_file:
         return
@@ -155,9 +220,26 @@ def _record_request_rotator_event(
         or not _is_request_generation_current(request_ctx)
     ):
         return
-    if daily:
+    if daily and retry_after_seconds is not None:
+        record_rotator_event(
+            event,
+            model=model,
+            usage=usage,
+            account_id=account_id,
+            daily=True,
+            retry_after_seconds=retry_after_seconds,
+        )
+    elif daily:
         record_rotator_event(
             event, model=model, usage=usage, account_id=account_id, daily=True
+        )
+    elif retry_after_seconds is not None:
+        record_rotator_event(
+            event,
+            model=model,
+            usage=usage,
+            account_id=account_id,
+            retry_after_seconds=retry_after_seconds,
         )
     else:
         record_rotator_event(event, model=model, usage=usage, account_id=account_id)
@@ -497,6 +579,25 @@ def clean_upstream_error_message(raw_msg: str) -> str:
     return msg or inner
 
 
+_RETRY_AFTER_RE = re.compile(r"Please retry in\s+(\d+(?:\.\d+)?)\s*s", re.IGNORECASE)
+
+
+def parse_retry_after_seconds(message: str) -> float | None:
+    """Parse upstream 'Please retry in Xs' hint with a +1.5s safety buffer."""
+    if not message:
+        return None
+    match = _RETRY_AFTER_RE.search(message)
+    if not match:
+        return None
+    try:
+        parsed = float(match.group(1))
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed <= 0:
+        return None
+    return max(1.0, parsed + 1.5)
+
+
 def is_daily_quota_message(message: str) -> bool:
     """判断上游清理后的错误消息是否明确指向“日配额耗尽”。"""
     lowered = (message or "").casefold()
@@ -775,12 +876,14 @@ async def handle_attempt_exception(
     if isinstance(exc, UsageLimitExceeded):
         upstream_detail = clean_upstream_error_message(str(exc))
         is_daily_msg = is_daily_quota_message(upstream_detail)
+        retry_after_seconds = parse_retry_after_seconds(upstream_detail)
         runtime_state.record(target_model, "rate_limited")
         _record_request_rotator_event(
             "rate_limited",
             model=target_model,
             request_ctx=request_ctx,
             daily=is_daily_msg,
+            retry_after_seconds=retry_after_seconds,
         )
         logger.warning(
             "账号触发 429 限流: model=%s, daily=%s, detail=%s",
@@ -889,18 +992,55 @@ async def handle_attempt_exception(
         clean_msg = clean_upstream_error_message(str(exc))
         status_code = exc.status if exc.status > 0 else 500
         if status_code in (500, 502, 503, 504):
-            if not has_yielded_data and attempt < max_retries - 1:
-                logger.warning(
-                    "上游临时服务端错误 (HTTP %d)，切换账号重试 (%d/%d): %s",
-                    status_code,
-                    attempt + 1,
-                    max_retries,
-                    clean_msg,
+            same_account_cap = _same_account_5xx_max_retries()
+            if (
+                not has_yielded_data
+                and attempt < max_retries - 1
+                and await _try_switch_for_5xx(
+                    model=target_model,
+                    failed_account_id=failed_id,
+                    allow_same_account_reset=(attempt < same_account_cap),
                 )
-                if await try_switch_account(
-                    model=target_model, failed_account_id=failed_id
-                ):
-                    return True
+            ):
+                cur = (
+                    account_svc.get_active_account()
+                    if account_svc is not None
+                    else None
+                )
+                if failed_id is not None and cur is not None and cur.id == failed_id:
+                    base = _same_account_5xx_backoff_base()
+                    if base > 0:
+                        delay = min(16.0, base * (2**attempt)) + random.uniform(
+                            0.0, 1.0
+                        )
+                        logger.warning(
+                            "单账号遭遇 HTTP %d，退避 %.2fs 后原地重试 (%d/%d): account=%s, %s",
+                            status_code,
+                            delay,
+                            attempt + 1,
+                            max_retries,
+                            failed_id,
+                            clean_msg,
+                        )
+                        await asyncio.sleep(delay)
+                    else:
+                        logger.warning(
+                            "单账号遭遇 HTTP %d，立即原地重试 (%d/%d): account=%s, %s",
+                            status_code,
+                            attempt + 1,
+                            max_retries,
+                            failed_id,
+                            clean_msg,
+                        )
+                else:
+                    logger.warning(
+                        "上游临时服务端错误 (HTTP %d)，切换账号重试 (%d/%d): %s",
+                        status_code,
+                        attempt + 1,
+                        max_retries,
+                        clean_msg,
+                    )
+                return True
             runtime_state.record(target_model, "errors")
             _record_request_rotator_event(
                 "error", model=target_model, request_ctx=request_ctx
@@ -1610,6 +1750,7 @@ def _build_gemini_streaming_response(
             logger.warning("流式生成异常: model=%s, error=%s", model_path, exc)
             yield format_sse_error(exc)
 
+    preflight_check_account_availability(model_path)
     return _RequestStreamingResponse(
         stream_with_retries(),
         media_type="text/event-stream",

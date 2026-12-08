@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -277,7 +278,11 @@ class AccountStats:
             m_stats.total_tokens += tt if tt else (pt + ct)
 
     def record_rate_limited(
-        self, model: str | None = None, *, daily: bool = False
+        self,
+        model: str | None = None,
+        *,
+        daily: bool = False,
+        retry_after_seconds: float | None = None,
     ) -> None:
         now = time.time()
         self.total_requests += 1
@@ -310,7 +315,16 @@ class AccountStats:
             if is_drip:
                 cooldown_duration = cd_drip if limit_count <= 4 else cd_drip_ext
             elif limit_count <= 2:
-                cooldown_duration = cd_short
+                if (
+                    retry_after_seconds is not None
+                    and math.isfinite(retry_after_seconds)
+                    and retry_after_seconds > 0
+                ):
+                    cooldown_duration = min(
+                        max(1.0, float(retry_after_seconds)), cd_drip
+                    )
+                else:
+                    cooldown_duration = cd_short
             else:
                 m_stats.drip_mode = True
                 cooldown_duration = cd_drip
@@ -908,15 +922,19 @@ class AccountRotator:
         model: str | None = None,
         *,
         daily: bool = False,
+        retry_after_seconds: float | None = None,
     ) -> None:
         if account_id not in self._stats:
             self._stats[account_id] = AccountStats(account_id=account_id)
-        self._stats[account_id].record_rate_limited(model, daily=daily)
+        self._stats[account_id].record_rate_limited(
+            model, daily=daily, retry_after_seconds=retry_after_seconds
+        )
         logger.warning(
-            "账号 %s 触发 429 限流: model=%s, daily=%s",
+            "账号 %s 触发 429 限流: model=%s, daily=%s, retry_after=%s",
             account_id,
             model or "all",
             daily,
+            retry_after_seconds,
         )
         self.save_state()
 

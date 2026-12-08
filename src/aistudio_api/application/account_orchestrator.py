@@ -149,6 +149,7 @@ async def try_switch_account(
     *,
     is_session_expired: bool = False,
     expected_cookie_id: str | None = None,
+    allow_same_account_reset: bool = True,
 ) -> bool:
     """尝试切换到下一个对目标 model 可用的账号。防止并发级联切号。"""
     global _last_switch_time
@@ -172,7 +173,7 @@ async def try_switch_account(
                 cur_active
                 and (
                     cur_active.id != failed_account_id
-                    or _last_switch_time >= entry_time
+                    or (allow_same_account_reset and _last_switch_time >= entry_time)
                 )
                 and (
                     not allowed_tier_keys
@@ -236,6 +237,7 @@ async def try_switch_account(
             _last_switch_time >= entry_time
             and current_id
             and (not is_session_expired or current_id != failed_account_id)
+            and (allow_same_account_reset or current_id != failed_account_id)
             and (
                 not allowed_tier_keys
                 or (
@@ -315,6 +317,18 @@ async def try_switch_account(
             return False
 
         if (
+            not allow_same_account_reset
+            and failed_account_id
+            and next_account.id == failed_account_id
+        ):
+            logger.info(
+                "单账号重试上限已达，跳过原地重置: account=%s, model=%s",
+                failed_account_id,
+                model,
+            )
+            return False
+
+        if (
             current_id is None
             or next_account.id != current_id
             or not _is_session_bound_to_account(next_account.id)
@@ -341,6 +355,13 @@ async def try_switch_account(
 
         # 单账号模式或所有其他账号均不可用时（非登录态失效，如偶发 403/传输抖动），强制刷新当前会话
         if failed_account_id and failed_account_id == current_id:
+            if not allow_same_account_reset:
+                logger.info(
+                    "单账号重试上限已达，跳过原地重置: account=%s, model=%s",
+                    current_id,
+                    model,
+                )
+                return False
             logger.info(
                 "无其他备用账号，重置当前会话: account=%s",
                 current_id,
@@ -551,6 +572,33 @@ async def ensure_active_account(
     return await _resolve_active_session_context()
 
 
+def preflight_check_account_availability(model: str | None) -> None:
+    """流式响应建立前做只读可用性预检，全员冷却/失效/订阅不足时直接返回真实 HTTP 状态码。"""
+    account_svc = runtime_state.account_service
+    rotator = runtime_state.rotator
+    if account_svc is None or rotator is None:
+        return
+    from aistudio_api.infrastructure.account.cookie_parser import normalize_benefit_tier
+
+    accounts = account_svc.list_accounts()
+    req_tier, _req_tiers, allowed_tiers = _resolve_model_tier_constraints(model)
+    enabled_pool = [
+        acc
+        for acc in accounts
+        if acc.enabled
+        and (
+            not allowed_tiers
+            or normalize_benefit_tier(acc.tier).lower() in allowed_tiers
+        )
+    ]
+    if allowed_tiers and not enabled_pool:
+        _raise_no_available_account_error(model, req_tier, allowed_tiers)
+    if enabled_pool and not any(
+        rotator.is_account_available(acc.id, model=model) for acc in enabled_pool
+    ):
+        _raise_no_available_account_error(model, req_tier, allowed_tiers)
+
+
 def record_rotator_event(
     event: str,
     model: str | None = None,
@@ -558,6 +606,7 @@ def record_rotator_event(
     account_id: str | None = None,
     *,
     daily: bool = False,
+    retry_after_seconds: float | None = None,
 ) -> None:
     """记录指定账号事件；未指定时沿用活跃账号，显式未知目标不能回退。"""
     rotator = runtime_state.rotator
@@ -579,8 +628,21 @@ def record_rotator_event(
     if event == "success":
         rotator.record_success(target_account_id, model=model, usage=usage)
     elif event == "rate_limited":
-        if daily:
+        if daily and retry_after_seconds is not None:
+            rotator.record_rate_limited(
+                target_account_id,
+                model=model,
+                daily=True,
+                retry_after_seconds=retry_after_seconds,
+            )
+        elif daily:
             rotator.record_rate_limited(target_account_id, model=model, daily=True)
+        elif retry_after_seconds is not None:
+            rotator.record_rate_limited(
+                target_account_id,
+                model=model,
+                retry_after_seconds=retry_after_seconds,
+            )
         else:
             rotator.record_rate_limited(target_account_id, model=model)
     elif event == "auth_error":
@@ -593,6 +655,7 @@ __all__ = [
     "MAX_RETRIES",
     "ensure_active_account",
     "get_max_retries",
+    "preflight_check_account_availability",
     "record_rotator_event",
     "try_switch_account",
 ]

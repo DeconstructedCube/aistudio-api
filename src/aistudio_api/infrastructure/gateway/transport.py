@@ -7,6 +7,7 @@ using connection pooling and chunk streaming.
 from __future__ import annotations
 
 import contextlib
+import re
 import socket
 import struct
 import time
@@ -47,6 +48,35 @@ _DROPPED_HEADER_NAMES = frozenset(
 # 防止中间代理或 Google GFE 在 60s~120s 静默期强制断连导致 502。
 H2_PING_INTERVAL_SECONDS = 25.0
 _h2_ping_installed = False
+_PROXY_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _redact_proxy_url(proxy_url: str | None) -> str:
+    """Return a log-safe proxy URL with any userinfo credentials redacted."""
+    if not proxy_url:
+        return "none"
+    raw = str(proxy_url).strip()
+    if not raw:
+        return "none"
+    match = _PROXY_SCHEME_RE.match(raw)
+    if match:
+        prefix = match.group(0)
+    elif raw.startswith("://"):
+        prefix = "://"
+    else:
+        prefix = ""
+    remainder = raw[len(prefix) :]
+    auth_end = len(remainder)
+    for sep in ("/", "?", "#"):
+        idx = remainder.find(sep)
+        if idx != -1 and idx < auth_end:
+            auth_end = idx
+    authority = remainder[:auth_end]
+    if "@" not in authority:
+        return raw
+    _, _, hostport = authority.rpartition("@")
+    suffix = remainder[auth_end:]
+    return f"{prefix}***@{hostport}{suffix}"
 
 
 def _build_keepalive_socket_options() -> list[tuple[int, int, int]]:
@@ -340,7 +370,7 @@ class HTTPStreamTransport:
                 limits=httpx.Limits(
                     max_keepalive_connections=20,
                     max_connections=50,
-                    keepalive_expiry=60.0,
+                    keepalive_expiry=20.0,
                 ),
                 socket_options=_build_keepalive_socket_options(),
             )
@@ -432,7 +462,7 @@ class HTTPStreamTransport:
             logger.error(
                 "HTTP 请求失败: url=%s, proxy=%s, error=%s",
                 url,
-                self.proxy_url or "none",
+                _redact_proxy_url(self.proxy_url),
                 err_detail,
             )
             raise TransportError(f"HTTP request failed: {err_detail}") from exc
@@ -515,7 +545,7 @@ class HTTPStreamTransport:
                 await self._reset_stale_client(client)
             logger.warning(
                 "流式传输异常 (proxy=%s): %s",
-                self.proxy_url or "none",
+                _redact_proxy_url(self.proxy_url),
                 err_detail,
             )
             yield ("error", err_detail)
