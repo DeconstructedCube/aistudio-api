@@ -123,6 +123,16 @@ def resolve_rotator_state_file() -> Path:
     return resolve_data_dir() / "rotator_state.json"
 
 
+def resolve_call_history_file() -> Path:
+    """解析调用记录持久化文件路径（优先使用 AISTUDIO_CALL_HISTORY_FILE）。"""
+    override = os.getenv("AISTUDIO_CALL_HISTORY_FILE")
+    if override:
+        path = Path(override).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+    return resolve_data_dir() / "call_history.jsonl"
+
+
 _AUTH_SEARCH_ROOTS = [
     _DEFAULT_DATA_DIR,  # 项目内 data/ 目录
 ]

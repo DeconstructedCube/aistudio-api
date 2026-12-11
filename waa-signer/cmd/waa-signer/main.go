@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,10 +33,13 @@ import (
 const (
 	defaultModel       = "gemini-3.7-flash"
 	generateContentURL = "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent"
+	engineName         = "spidermonkey-159"
+	maxUnaryBodyBytes  = 128 << 20
+	streamReadBufBytes = 32 * 1024
 )
 
-// maxWorkerAge 限定热 Worker 的最长复用时长：常驻数十小时后，官网构建号与 visitId 会老化，
-// 继续复用只会签出必定 403 的旧快照，因此超龄后回收并重新冷启动加载最新页面与 VM。
+// maxWorkerAge 限定热 Worker 的最长复用时长：常驻数小时后，官网构建号与 visitId 会老化，
+// 继续复用只会签出 403 的旧快照，因此超龄后回收并重新冷启动加载最新页面与 VM。
 const maxWorkerAge = 6 * time.Hour
 
 // poolWorker 只暴露池和请求处理需要的操作，离线测试可使用内存 Worker。
@@ -45,6 +49,7 @@ type poolWorker interface {
 	BrowserStorageState(context.Context) (aistudio.StorageState, error)
 	ProofByDigest(context.Context, string, string) (string, http.Header, error)
 	ProtocolHeaders(context.Context, string) (http.Header, error)
+	Prepare(context.Context, aistudio.ProtectedRequest) (aistudio.PreparedProtectedRequest, error)
 	SendProtected(context.Context, aistudio.ProtectedRequest) (*aistudio.RPCResponse, error)
 }
 
@@ -63,7 +68,6 @@ type workerEntry struct {
 	lastUsed         time.Time
 }
 
-// workerSnapshot 只持短锁，健康检查不会等待签名或整段响应流。
 func (entry *workerEntry) workerSnapshot() poolWorker {
 	entry.workerMu.RLock()
 	defer entry.workerMu.RUnlock()
@@ -97,7 +101,6 @@ func NewWorkerPool(stateDir, proxy, locale, timezone string) *WorkerPool {
 	}
 }
 
-// createNativeWorker 保留真实初始化的磁盘操作，假工厂不会创建或清理文件。
 func createNativeWorker(ctx context.Context, key string, opts camoufoxnative.Options, state aistudio.StorageState) (poolWorker, error) {
 	if err := os.MkdirAll(filepath.Dir(opts.StorageStatePath), 0o755); err != nil {
 		return nil, fmt.Errorf("创建账户状态目录失败: %w", err)
@@ -186,7 +189,6 @@ type fingerprintCookie struct {
 	RPC      bool
 }
 
-// effectiveCookieFingerprint 保留有效 Cookie 的域和路径，同名同范围的顺序也保留。
 func effectiveCookieFingerprint(state aistudio.StorageState) (cookieFingerprints, error) {
 	now := time.Now()
 	header, err := state.CookieHeader(generateContentURL, now)
@@ -247,7 +249,6 @@ func sameCookieGroup(left, right []fingerprintCookie) bool {
 	return true
 }
 
-// cookieMetadataExplicit 与解析器采用相同形态判断；原始 Cookie 头不携带 Secure/HTTPOnly 标志。
 func cookieMetadataExplicit(rawCookies string) bool {
 	text := strings.TrimSpace(strings.TrimPrefix(rawCookies, string(rune(0xFEFF))))
 	return strings.HasPrefix(text, "[") || strings.HasPrefix(text, "{") || strings.Contains(text, "\t")
@@ -259,7 +260,6 @@ var perResponseRollingCookieNames = map[string]bool{
 	"__Secure-3PSIDCC": true,
 }
 
-// matchesCurrentCredentials 比较真实凭据；只有明确改变的导出标志才约束当前 Worker 元数据。
 func matchesCurrentCredentials(input, previous, current []fingerprintCookie, explicitMetadata bool) bool {
 	if len(input) != len(current) {
 		return false
@@ -290,7 +290,6 @@ func matchesCurrentCredentials(input, previous, current []fingerprintCookie, exp
 	return true
 }
 
-// cookieUpdatesMatchCurrent 只核对调用者实际改变的字段，未回传的内部更新不回退。
 func cookieUpdatesMatchCurrent(input, previous, current map[cookieIdentity][]fingerprintCookie, explicitMetadata bool) bool {
 	for key, incoming := range input {
 		if !sameCookieGroup(incoming, previous[key]) && !matchesCurrentCredentials(incoming, previous[key], current[key], explicitMetadata) {
@@ -301,7 +300,6 @@ func cookieUpdatesMatchCurrent(input, previous, current map[cookieIdentity][]fin
 		if _, exists := input[key]; exists {
 			continue
 		}
-		// RPC 头无法携带页面专属 Cookie，缺失这些字段不表示用户替换了凭据。
 		if len(old) > 0 && !old[0].RPC {
 			continue
 		}
@@ -312,7 +310,6 @@ func cookieUpdatesMatchCurrent(input, previous, current map[cookieIdentity][]fin
 	return true
 }
 
-// retainUnsentCookieInputs 记住 RPC 回传无法携带的旧输入，兼容下一次带页面 Cookie 的请求。
 func retainUnsentCookieInputs(previous, input map[cookieIdentity][]fingerprintCookie) map[cookieIdentity][]fingerprintCookie {
 	next := make(map[cookieIdentity][]fingerprintCookie, len(input))
 	for key, cookies := range input {
@@ -376,7 +373,6 @@ func (p *WorkerPool) evictExpiredEntries(excludeKey string) {
 	}
 }
 
-// workerLease 将获取、签名、取头和响应流放在同一账户租约内，避免中途关闭 Worker。
 type workerLease struct {
 	pool             *WorkerPool
 	entry            *workerEntry
@@ -393,7 +389,6 @@ func (lease *workerLease) Release() {
 	lease.releaseOnce.Do(func() { lease.entry.mu.Unlock() })
 }
 
-// mergeRecreatedState 保留当前 Worker 未过期的内部轮换凭据，同时用调用方有效输入补齐已过期或缺失的项。
 func mergeRecreatedState(current, fallback aistudio.StorageState, now time.Time) aistudio.StorageState {
 	nowSec := float64(now.UnixNano()) / 1e9
 	isValid := func(c aistudio.StateCookie) bool {
@@ -439,7 +434,6 @@ func mergeRecreatedState(current, fallback aistudio.StorageState, now time.Time)
 	return merged
 }
 
-// Recreate 只能在持有租约时调用；当前 Worker 状态优先，保留其已轮换的凭据。
 func (lease *workerLease) Recreate(ctx context.Context) error {
 	if lease.entry.workerSnapshot() != lease.worker {
 		return fmt.Errorf("Worker 已被替换，拒绝陈旧的重建请求")
@@ -459,7 +453,6 @@ func (lease *workerLease) Recreate(ctx context.Context) error {
 	return nil
 }
 
-// initializeWorker 由账户租约保护，只在成功初始化后发布 Worker 和输入指纹。
 func (p *WorkerPool) initializeWorker(ctx context.Context, entry *workerEntry, key string, opts camoufoxnative.Options, state aistudio.StorageState, inputFingerprint cookieFingerprints) (poolWorker, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -475,7 +468,7 @@ func (p *WorkerPool) initializeWorker(ctx context.Context, entry *workerEntry, k
 		}
 	}
 
-	slog.Info("正在初始化 SpiderMonkey WAA Worker", "account", key, "auth_user", opts.AuthUser, "model", opts.Model, "proxy", opts.Proxy != "")
+	slog.Info("正在初始化 SpiderMonkey 159 WAA Worker", "account", key, "auth_user", opts.AuthUser, "model", opts.Model, "proxy", opts.Proxy != "")
 	t0 := time.Now()
 	worker, err := p.factory(ctx, key, opts, state)
 	if err != nil {
@@ -484,7 +477,7 @@ func (p *WorkerPool) initializeWorker(ctx context.Context, entry *workerEntry, k
 	if worker == nil {
 		return nil, fmt.Errorf("初始化 SpiderMonkey WAA Worker 返回空实例")
 	}
-	slog.Info("SpiderMonkey WAA Worker 初始化就绪", "account", key, "elapsed_ms", time.Since(t0).Milliseconds())
+	slog.Info("SpiderMonkey 159 WAA Worker 初始化就绪", "account", key, "elapsed_ms", time.Since(t0).Milliseconds())
 	entry.setWorker(worker)
 	entry.inputFingerprint = inputFingerprint.input
 	entry.inputCookies = retainUnsentCookieInputs(nil, inputFingerprint.cookies)
@@ -580,13 +573,32 @@ type MintRequest struct {
 	ForceRecreate bool            `json:"forceRecreate,omitempty"`
 }
 
-type MintResponse struct {
-	OK        bool              `json:"ok"`
-	Proof     string            `json:"proof,omitempty"`
-	Digest    string            `json:"digest,omitempty"`
-	PoolState string            `json:"poolState,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Error     string            `json:"error,omitempty"`
+type SendRequest struct {
+	Cookies        string            `json:"cookies"`
+	AuthUser       any               `json:"authUser"`
+	G1Tier         string            `json:"g1Tier"`
+	Model          string            `json:"model"`
+	URL            string            `json:"url"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Body           string            `json:"body"`
+	ProofField     int               `json:"proofField"`
+	Prompt         string            `json:"prompt"`
+	PagePrompt     string            `json:"pagePrompt"`
+	Digest         string            `json:"digest"`
+	WireContents   json.RawMessage   `json:"wireContents"`
+	Proof          string            `json:"proof,omitempty"`
+	FunctionResult string            `json:"functionResult,omitempty"`
+	SubmitRounds   int               `json:"submitRounds,omitempty"`
+	Rerun          bool              `json:"rerun,omitempty"`
+	RerunRounds    int               `json:"rerunRounds,omitempty"`
+	Stream         bool              `json:"stream"`
+	Proxy          string            `json:"proxy,omitempty"`
+	ForceRecreate  bool              `json:"forceRecreate,omitempty"`
+	TimeoutMs      int               `json:"timeoutMs,omitempty"`
+}
+
+type CancelRequest struct {
+	TargetID uint64 `json:"targetId"`
 }
 
 func parseAuthUser(val any) int {
@@ -617,7 +629,6 @@ func normalizeTierHeader(tier string) string {
 	}
 }
 
-// extractPromptsFromWire 从 wireContents ([[parts, role], ...]) 提取 bindingPrompt 与最后一轮文本 pagePrompt
 func extractPromptsFromWire(wireContents json.RawMessage, fallbackPrompt string) (string, string) {
 	bindingPrompt := fallbackPrompt
 	if len(wireContents) == 0 {
@@ -642,7 +653,6 @@ func extractPromptsFromWire(wireContents json.RawMessage, fallbackPrompt string)
 		}
 		isLastTurn := turnIdx == len(turns)-1
 		for _, part := range parts {
-			// Check thought flags: index 0 (bool), index 10 (bool), index 12 (int 1 or bool true)
 			isThought := false
 			if len(part) > 0 {
 				var b0 bool
@@ -664,7 +674,6 @@ func extractPromptsFromWire(wireContents json.RawMessage, fallbackPrompt string)
 				}
 			}
 
-			// Text at index 1
 			if len(part) > 1 && len(part[1]) > 0 && string(part[1]) != "null" {
 				var textVal string
 				if err := json.Unmarshal(part[1], &textVal); err == nil {
@@ -675,7 +684,6 @@ func extractPromptsFromWire(wireContents json.RawMessage, fallbackPrompt string)
 					continue
 				}
 			}
-			// InlineData at index 2 ([mime, base64])
 			if len(part) > 2 && len(part[2]) > 0 && string(part[2]) != "null" {
 				var inline []string
 				if err := json.Unmarshal(part[2], &inline); err == nil && len(inline) >= 2 {
@@ -683,7 +691,6 @@ func extractPromptsFromWire(wireContents json.RawMessage, fallbackPrompt string)
 					continue
 				}
 			}
-			// FileData at index 5 ([file_id])
 			if len(part) > 5 && len(part[5]) > 0 && string(part[5]) != "null" {
 				var fileData []string
 				if err := json.Unmarshal(part[5], &fileData); err == nil && len(fileData) >= 1 {
@@ -723,6 +730,47 @@ func buildSessionHeaders(ctx context.Context, worker poolWorker, protoHeaders ht
 	return out
 }
 
+func mergeSendHeaders(ctx context.Context, worker poolWorker, protoHeaders http.Header, callerHeaders map[string]string, g1Tier string) http.Header {
+	merged := make(http.Header, len(protoHeaders)+len(callerHeaders)+4)
+	for k, vals := range protoHeaders {
+		for _, v := range vals {
+			merged.Add(k, v)
+		}
+	}
+	for k, v := range callerHeaders {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if lower == "" || lower == "host" || lower == "content-length" || lower == "cookie" || lower == "authorization" {
+			continue
+		}
+		merged.Set(k, v)
+	}
+	if tierVal := normalizeTierHeader(g1Tier); tierVal != "" {
+		merged.Set("X-AIStudio-G1-Tier", tierVal)
+	}
+	if state, err := worker.BrowserStorageState(ctx); err == nil {
+		if auth, err := aistudio.NewSigner().Authorization(state); err == nil && auth != "" {
+			merged.Set("Authorization", auth)
+		}
+	}
+	return merged
+}
+
+func flattenResponseHeaders(h http.Header) (map[string]string, []string) {
+	flat := make(map[string]string, len(h))
+	var setCookies []string
+	for k, vals := range h {
+		if len(vals) == 0 {
+			continue
+		}
+		if strings.EqualFold(k, "Set-Cookie") {
+			setCookies = append(setCookies, vals...)
+			continue
+		}
+		flat[strings.ToLower(k)] = strings.Join(vals, ", ")
+	}
+	return flat, setCookies
+}
+
 type ipcRequest struct {
 	ID     uint64          `json:"id"`
 	Method string          `json:"method"`
@@ -739,6 +787,10 @@ type ipcResponse struct {
 	Digest    string            `json:"digest,omitempty"`
 	PoolState string            `json:"poolState,omitempty"`
 	Headers   map[string]string `json:"headers,omitempty"`
+	SetCookie []string          `json:"setCookie,omitempty"`
+	Status    int               `json:"status,omitempty"`
+	Body      string            `json:"body,omitempty"`
+	Data      string            `json:"data,omitempty"`
 	Error     string            `json:"error,omitempty"`
 }
 
@@ -814,6 +866,179 @@ func handleMintProof(ctx context.Context, pool *WorkerPool, req MintRequest) ipc
 	}
 }
 
+func handleSendRPC(
+	ctx context.Context,
+	reqID uint64,
+	pool *WorkerPool,
+	req SendRequest,
+	writeLine func(ipcResponse) error,
+	registerCancel func(uint64, context.CancelFunc),
+	unregisterCancel func(uint64),
+) {
+	fail := func(msg string) {
+		if req.Stream {
+			_ = writeLine(ipcResponse{ID: reqID, Event: "error", OK: false, Error: msg})
+		} else {
+			_ = writeLine(ipcResponse{ID: reqID, OK: false, Error: msg})
+		}
+	}
+
+	if strings.TrimSpace(req.Cookies) == "" {
+		fail("cookies are required")
+		return
+	}
+	if strings.TrimSpace(req.URL) == "" {
+		fail("url is required")
+		return
+	}
+
+	authUser := parseAuthUser(req.AuthUser)
+	bindingPrompt, pagePrompt := extractPromptsFromWire(req.WireContents, req.Prompt)
+	if req.PagePrompt != "" {
+		pagePrompt = req.PagePrompt
+	}
+	timeout := 15 * time.Minute
+	if !req.Stream {
+		timeout = 5 * time.Minute
+	}
+	if req.TimeoutMs > 0 {
+		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	registerCancel(reqID, cancel)
+	defer func() {
+		unregisterCancel(reqID)
+		cancel()
+	}()
+
+	prepCtx, prepCancel := context.WithTimeout(reqCtx, 90*time.Second)
+	lease, err := pool.AcquireWorker(prepCtx, req.Cookies, authUser, req.Model, req.Proxy)
+	if err != nil {
+		prepCancel()
+		fail(err.Error())
+		return
+	}
+	defer lease.Release()
+
+	worker, poolState := lease.worker, lease.poolState
+	if req.ForceRecreate && poolState == "hot" {
+		if recreateErr := lease.Recreate(prepCtx); recreateErr != nil {
+			prepCancel()
+			fail(recreateErr.Error())
+			return
+		}
+		worker, poolState = lease.worker, lease.poolState
+	}
+
+	protReq := aistudio.ProtectedRequest{
+		URL:            req.URL,
+		Body:           []byte(req.Body),
+		Prompt:         bindingPrompt,
+		PagePrompt:     pagePrompt,
+		ProofField:     req.ProofField,
+		Proof:          req.Proof,
+		Model:          req.Model,
+		FunctionResult: req.FunctionResult,
+		SubmitRounds:   req.SubmitRounds,
+		Rerun:          req.Rerun,
+		RerunRounds:    req.RerunRounds,
+	}
+
+	prepared, err := worker.Prepare(prepCtx, protReq)
+	if err != nil && prepCtx.Err() == nil && poolState == "hot" && req.Proof == "" {
+		slog.Warn("热 Worker 准备 rpc.send 失败，正在重建重试", "auth_user", authUser, "error", err)
+		if recreateErr := lease.Recreate(prepCtx); recreateErr == nil {
+			worker, poolState = lease.worker, lease.poolState
+			prepared, err = worker.Prepare(prepCtx, protReq)
+		}
+	}
+	prepCancel()
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+
+	sendReq := aistudio.ProtectedRequest{
+		URL:        req.URL,
+		Headers:    mergeSendHeaders(reqCtx, worker, prepared.Headers, req.Headers, req.G1Tier),
+		Body:       prepared.Body,
+		Prompt:     bindingPrompt,
+		PagePrompt: prepared.PagePrompt,
+		ProofField: req.ProofField,
+		Proof:      prepared.Proof,
+		Model:      req.Model,
+	}
+
+	resp, err := worker.SendProtected(reqCtx, sendReq)
+	lease.Release()
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	flatHeaders, setCookies := flattenResponseHeaders(resp.Header)
+	if !req.Stream {
+		bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxUnaryBodyBytes+1))
+		if readErr != nil {
+			fail(readErr.Error())
+			return
+		}
+		if len(bodyBytes) > maxUnaryBodyBytes {
+			fail("unary response exceeded maxUnaryBodyBytes")
+			return
+		}
+		_ = writeLine(ipcResponse{
+			ID:        reqID,
+			OK:        true,
+			Status:    resp.StatusCode,
+			Headers:   flatHeaders,
+			SetCookie: setCookies,
+			Body:      base64.StdEncoding.EncodeToString(bodyBytes),
+			Proof:     resp.Proof,
+			PoolState: poolState,
+		})
+		return
+	}
+
+	if err := writeLine(ipcResponse{
+		ID:        reqID,
+		Event:     "response",
+		OK:        true,
+		Status:    resp.StatusCode,
+		Headers:   flatHeaders,
+		SetCookie: setCookies,
+		Proof:     resp.Proof,
+		PoolState: poolState,
+	}); err != nil {
+		return
+	}
+
+	buf := make([]byte, streamReadBufBytes)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if writeErr := writeLine(ipcResponse{
+				ID:    reqID,
+				Event: "chunk",
+				OK:    true,
+				Data:  base64.StdEncoding.EncodeToString(buf[:n]),
+			}); writeErr != nil {
+				return
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				_ = writeLine(ipcResponse{ID: reqID, Event: "done", OK: true})
+			} else {
+				_ = writeLine(ipcResponse{ID: reqID, Event: "error", OK: false, Error: readErr.Error()})
+			}
+			return
+		}
+	}
+}
+
 func serveIPC(ctx context.Context, in io.Reader, out io.Writer, pool *WorkerPool) error {
 	ipcCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -831,11 +1056,34 @@ func serveIPC(ctx context.Context, in io.Reader, out io.Writer, pool *WorkerPool
 		return err
 	}
 
+	var inflightMu sync.Mutex
+	inflightCancels := make(map[uint64]context.CancelFunc)
+	registerCancel := func(id uint64, cancelFn context.CancelFunc) {
+		inflightMu.Lock()
+		inflightCancels[id] = cancelFn
+		inflightMu.Unlock()
+	}
+	unregisterCancel := func(id uint64) {
+		inflightMu.Lock()
+		delete(inflightCancels, id)
+		inflightMu.Unlock()
+	}
+	cancelTarget := func(id uint64) bool {
+		inflightMu.Lock()
+		fn, ok := inflightCancels[id]
+		inflightMu.Unlock()
+		if ok && fn != nil {
+			fn()
+			return true
+		}
+		return false
+	}
+
 	if err := writeLine(ipcResponse{
 		ID:     0,
 		Event:  "ready",
 		OK:     true,
-		Engine: "spidermonkey-152",
+		Engine: engineName,
 	}); err != nil {
 		return err
 	}
@@ -857,7 +1105,7 @@ func serveIPC(ctx context.Context, in io.Reader, out io.Writer, pool *WorkerPool
 				_ = writeLine(ipcResponse{
 					ID:     req.ID,
 					OK:     true,
-					Engine: "spidermonkey-152",
+					Engine: engineName,
 				})
 				cancel()
 				break
@@ -865,17 +1113,19 @@ func serveIPC(ctx context.Context, in io.Reader, out io.Writer, pool *WorkerPool
 				wg.Add(1)
 				go func(r ipcRequest) {
 					defer wg.Done()
-					var resp ipcResponse
 					switch r.Method {
 					case "health":
-						resp = ipcResponse{
-							ID:      r.ID,
-							OK:      true,
-							Engine:  "spidermonkey-152",
-							Workers: pool.ActiveCount(),
+						if ipcCtx.Err() == nil {
+							_ = writeLine(ipcResponse{
+								ID:      r.ID,
+								OK:      true,
+								Engine:  engineName,
+								Workers: pool.ActiveCount(),
+							})
 						}
 					case "proof.mint":
 						var mintReq MintRequest
+						var resp ipcResponse
 						if len(r.Params) == 0 {
 							resp = ipcResponse{ID: r.ID, OK: false, Error: "params are required"}
 						} else if paramErr := json.Unmarshal(r.Params, &mintReq); paramErr != nil {
@@ -884,15 +1134,37 @@ func serveIPC(ctx context.Context, in io.Reader, out io.Writer, pool *WorkerPool
 							resp = handleMintProof(ipcCtx, pool, mintReq)
 							resp.ID = r.ID
 						}
-					default:
-						resp = ipcResponse{
-							ID:    r.ID,
-							OK:    false,
-							Error: "unknown IPC method: " + r.Method,
+						if ipcCtx.Err() == nil {
+							_ = writeLine(resp)
 						}
-					}
-					if ipcCtx.Err() == nil {
-						_ = writeLine(resp)
+					case "rpc.send":
+						var sendReq SendRequest
+						if len(r.Params) == 0 {
+							if ipcCtx.Err() == nil {
+								_ = writeLine(ipcResponse{ID: r.ID, OK: false, Error: "params are required"})
+							}
+						} else if paramErr := json.Unmarshal(r.Params, &sendReq); paramErr != nil {
+							if ipcCtx.Err() == nil {
+								_ = writeLine(ipcResponse{ID: r.ID, OK: false, Error: "invalid send params: " + paramErr.Error()})
+							}
+						} else {
+							handleSendRPC(ipcCtx, r.ID, pool, sendReq, writeLine, registerCancel, unregisterCancel)
+						}
+					case "rpc.cancel":
+						var cancelReq CancelRequest
+						if paramErr := json.Unmarshal(r.Params, &cancelReq); paramErr != nil {
+							_ = writeLine(ipcResponse{ID: r.ID, OK: false, Error: "invalid cancel params: " + paramErr.Error()})
+						} else {
+							_ = writeLine(ipcResponse{ID: r.ID, OK: cancelTarget(cancelReq.TargetID)})
+						}
+					default:
+						if ipcCtx.Err() == nil {
+							_ = writeLine(ipcResponse{
+								ID:    r.ID,
+								OK:    false,
+								Error: "unknown IPC method: " + r.Method,
+							})
+						}
 					}
 				}(req)
 			}
@@ -963,7 +1235,7 @@ func main() {
 	if *checkMode {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"ok":     true,
-			"engine": "spidermonkey-152",
+			"engine": engineName,
 			"mode":   "ipc",
 		})
 		return
@@ -980,7 +1252,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	slog.Info("WAA Signer IPC 服务已启动 (SpiderMonkey 152 内核)", "proxy", effectiveProxy, "state_dir", *stateDir)
+	slog.Info("WAA Signer IPC 服务已启动 (SpiderMonkey 159 内核)", "proxy", effectiveProxy, "state_dir", *stateDir)
 	if err := serveIPC(ctx, os.Stdin, os.Stdout, pool); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("IPC 服务异常退出", "error", err)
 		os.Exit(1)

@@ -10,6 +10,8 @@ import type {
   UpdateLoggingConfigRequest,
   UpdateLoggingConfigResponse,
   HealthCheckResponse,
+  CallRecordsResponse,
+  CallRecordsQuery,
 } from '@/types'
 import type { SystemConfigDefaults } from '@/components/config/types.ts'
 
@@ -89,6 +91,24 @@ export const systemApi = {
     return request<ApiKeyItem>(`/api-keys/${encodeURIComponent(keyValue)}`, {
       method: 'PUT',
       body: JSON.stringify(req),
+    })
+  },
+
+  getCallRecords(params: CallRecordsQuery = {}): Promise<CallRecordsResponse> {
+    const query = new URLSearchParams()
+    if (params.limit !== undefined) query.set('limit', String(params.limit))
+    if (params.offset !== undefined) query.set('offset', String(params.offset))
+    if (params.status && params.status !== 'all') query.set('status', params.status)
+    if (params.model) query.set('model', params.model)
+    if (params.account_id) query.set('account_id', params.account_id)
+    if (params.search) query.set('search', params.search)
+    const qs = query.toString()
+    return request<CallRecordsResponse>(`/api/call-records${qs ? `?${qs}` : ''}`)
+  },
+
+  clearCallRecords(): Promise<{ ok: boolean; cleared: number }> {
+    return request<{ ok: boolean; cleared: number }>('/api/call-records', {
+      method: 'DELETE',
     })
   },
 }

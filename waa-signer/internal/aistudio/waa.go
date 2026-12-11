@@ -2,7 +2,7 @@ package aistudio
 
 import "net/http"
 
-// ProtectedRequest 表示需要 WAA 保护的 AI Studio 请求
+// ProtectedRequest 表示需要 WAA 保护或经浏览器通道发送的 AI Studio 请求
 type ProtectedRequest struct {
 	URL        string
 	Headers    http.Header
@@ -10,12 +10,20 @@ type ProtectedRequest struct {
 	Prompt     string
 	PagePrompt string
 	ProofField int
+	Proof      string
+	Model      string
+	FunctionResult string
+	SubmitRounds   int
+	Rerun          bool
+	RerunRounds    int
 }
 
 // PreparedProtectedRequest 表示已写入 fresh proof 的请求
 type PreparedProtectedRequest struct {
-	Body    []byte
-	Headers http.Header
+	Body       []byte
+	Headers    http.Header
+	Proof      string
+	PagePrompt string
 }
 
 // WorkerPhase 表示账户 runtime 当前阶段

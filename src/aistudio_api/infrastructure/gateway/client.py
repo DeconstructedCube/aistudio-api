@@ -53,7 +53,8 @@ class PreparedRequest:
     model: str = ""
     snapshot: str = ""
     ctx: SessionContext | None = None
-
+    max_tokens: int | None = None
+    function_name_map: dict[str, str] | None = None
 
 class AIStudioClient:
     def __init__(self):
@@ -146,6 +147,7 @@ class AIStudioClient:
             model=model,
             snapshot=snapshot,
             ctx=active_ctx,
+            max_tokens=max_tokens,
         )
         logger.debug(
             "请求签名完成: model=%s, proof_len=%d, body_len=%d",
@@ -232,26 +234,98 @@ class AIStudioClient:
                 generation_config_overrides=generation_config_overrides,
                 force_recreate_signer=force_recreate_signer,
             )
-        status, raw = await self._session.send_request(
-            body=effective_prep.body,
-            url=effective_prep.url,
-            headers=effective_prep.headers,
-            ctx=effective_prep.ctx,
+        from aistudio_api.infrastructure.gateway.streaming import (
+            _CONTINUATION_ROUND_TOKENS,
+            _MAX_CONTINUATION_ROUNDS,
+            _build_continuation_body,
+            _merge_continuation_usage,
         )
-        raw_text = raw.decode("utf-8", errors="replace")
-        if status != 200:
-            raise classify_error(status, raw_text)
-        if not raw_text.strip():
-            raise TransportError("empty 200 body (connection truncated)")
-        if is_login_redirect_payload(raw_text):
-            raise SessionExpiredError("登录态已失效: 被重定向至 Google 登录页")
-        if is_html_payload(raw_text):
-            raise TransportError("upstream returned HTML error page on HTTP 200")
-        output = parse_text_output(raw_text)
-        if is_upstream_policy_block_text(output.text):
-            raise RequestError(400, "Upstream prompt blocked by Google policy")
-        output.model = model
-        return output
+        from aistudio_api.infrastructure.gateway.wire_codec import (
+            _supports_long_output_capability,
+        )
+        from aistudio_api.infrastructure.gateway.wire_spec import (
+            WIRE_FINISH_REASON_CONTINUING,
+        )
+
+        supports_continuation = _supports_long_output_capability(model)
+        total_output_limit = effective_prep.max_tokens or 1048576
+        current_body = effective_prep.body
+        merged_output: ModelOutput | None = None
+
+        for continuation_round in range(_MAX_CONTINUATION_ROUNDS + 1):
+            status, raw = await self._session.send_request(
+                body=current_body,
+                url=effective_prep.url,
+                headers=effective_prep.headers,
+                ctx=effective_prep.ctx,
+            )
+            raw_text = raw.decode("utf-8", errors="replace")
+            if status != 200:
+                raise classify_error(status, raw_text)
+            if not raw_text.strip():
+                raise TransportError("empty 200 body (connection truncated)")
+            if is_login_redirect_payload(raw_text):
+                raise SessionExpiredError("登录态已失效: 被重定向至 Google 登录页")
+            if is_html_payload(raw_text):
+                raise TransportError("upstream returned HTML error page on HTTP 200")
+            output = parse_text_output(raw_text)
+            if is_upstream_policy_block_text(output.text):
+                raise RequestError(400, "Upstream prompt blocked by Google policy")
+            if merged_output is None:
+                merged_output = output
+            elif output.candidates and merged_output.candidates:
+                mc = merged_output.candidates[0]
+                nc = output.candidates[0]
+                mc.text += nc.text
+                mc.thinking += nc.thinking
+                mc.parts.extend(nc.parts)
+                mc.images.extend(nc.images)
+                mc.reasoning_images.extend(nc.reasoning_images)
+                mc.function_calls.extend(nc.function_calls)
+                mc.function_responses.extend(nc.function_responses)
+                if nc.finish_reason is not None:
+                    mc.finish_reason = nc.finish_reason
+                if nc.finish_message:
+                    mc.finish_message = nc.finish_message
+                if nc.continuation_token:
+                    mc.continuation_token = nc.continuation_token
+                merged_usage = _merge_continuation_usage(
+                    merged_output.usage or None, output.usage or None
+                )
+                if merged_usage:
+                    merged_output.usage = merged_usage
+
+            cand = output.candidates[0] if output.candidates else None
+            cont_token = output.continuation_token or (
+                cand.continuation_token if cand else ""
+            )
+            raw_fr = cand.finish_reason if cand else None
+            should_continue = (
+                supports_continuation
+                and continuation_round < _MAX_CONTINUATION_ROUNDS
+                and bool(cont_token)
+                and (
+                    raw_fr == WIRE_FINISH_REASON_CONTINUING
+                    or (
+                        raw_fr == 2
+                        and (continuation_round + 1) * _CONTINUATION_ROUND_TOKENS
+                        < total_output_limit
+                    )
+                )
+            )
+            if should_continue:
+                current_body = _build_continuation_body(
+                    effective_prep.body,
+                    cont_token,
+                    continuation_round + 1,
+                    total_output_limit,
+                )
+                continue
+            break
+
+        assert merged_output is not None
+        merged_output.model = model
+        return merged_output
 
     def _build_upstream_headers(self, ctx: SessionContext) -> dict[str, str]:
         headers = dict(DEFAULT_UPSTREAM_HEADERS)
@@ -355,14 +429,32 @@ class AIStudioClient:
         *,
         model: str = DEFAULT_TEXT_MODEL,
         contents: list[AistudioContent],
+        system_instruction: AistudioContent | None = None,
+        tools: list[list] | None = None,
+        generation_config: object | None = None,
         ctx: SessionContext | None = None,
     ) -> dict[str, object]:
+        from aistudio_api.infrastructure.gateway.wire_types import (
+            AistudioGenerationConfig,
+        )
+
         active_ctx = (
             ctx
             if isinstance(ctx, SessionContext)
             else await self._session.ensure_ready()
         )
-        body = encode_count_tokens_body(model=model, contents=contents)
+        gc = (
+            generation_config
+            if isinstance(generation_config, AistudioGenerationConfig)
+            else None
+        )
+        body, has_system = encode_count_tokens_body(
+            model=model,
+            contents=contents,
+            system_instruction=system_instruction,
+            tools=tools,
+            generation_config=gc,
+        )
         headers = self._build_upstream_headers(active_ctx)
         status, raw = await self._session.send_request(
             body=body,
@@ -379,7 +471,6 @@ class AIStudioClient:
             raise SessionExpiredError("登录态已失效: 被重定向至 Google 登录页")
         if is_html_payload(raw_text):
             raise TransportError("upstream returned HTML error page on HTTP 200")
-        return parse_count_tokens_response(raw_text)
-
+        return parse_count_tokens_response(raw_text, has_system_instruction=has_system)
 
 __all__ = ["AIStudioClient", "PreparedRequest"]

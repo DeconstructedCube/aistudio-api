@@ -17,6 +17,10 @@ export interface AccountBreakdownItem {
   token_quota_used_percent?: number
   is_available: boolean
   cooldown_remaining: number
+  cooldown_until?: string | null
+  last_limit_unit?: string
+  last_limit_value?: number | null
+  last_limit_reason?: string
 }
 
 export interface ModelStatItem {

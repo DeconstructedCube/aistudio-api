@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import yaml
@@ -112,6 +113,16 @@ def stats_response() -> StatsResponse:
                                 and cd_rem == 0
                                 and not st.session_expired,
                                 cooldown_remaining=cd_rem,
+                                cooldown_until=(
+                                    datetime.fromtimestamp(
+                                        m_daily.cooldown_until, tz=UTC
+                                    ).isoformat()
+                                    if cd_rem > 0
+                                    else None
+                                ),
+                                last_limit_unit=m_daily.last_limit_unit,
+                                last_limit_value=m_daily.last_limit_value,
+                                last_limit_reason=m_daily.last_limit_reason,
                             )
                         )
 
@@ -140,6 +151,37 @@ async def health():
 @protected_router.get("/stats", response_model=StatsResponse)
 async def stats():
     return stats_response()
+
+
+@protected_router.get("/api/call-records")
+async def list_call_records(
+    limit: int = 50,
+    offset: int = 0,
+    status: str | None = None,
+    model: str | None = None,
+    account_id: str | None = None,
+    search: str | None = None,
+) -> dict[str, object]:
+    """查询最近的 API 调用记录，支持按状态、模型、账号与关键字筛选。"""
+    from aistudio_api.application.call_history import call_history_store
+
+    return call_history_store.query(
+        limit=limit,
+        offset=offset,
+        status=status,
+        model=model,
+        account_id=account_id,
+        search=search,
+    )
+
+
+@protected_router.delete("/api/call-records")
+async def clear_call_records() -> dict[str, object]:
+    """清空所有已记录的 API 调用历史。"""
+    from aistudio_api.application.call_history import call_history_store
+
+    cleared = call_history_store.clear(persist=True)
+    return {"ok": True, "cleared": cleared}
 
 
 # ========== 调度与配额管理 API ==========

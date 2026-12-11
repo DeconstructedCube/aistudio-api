@@ -109,6 +109,10 @@ class AccountBreakdownItem(BaseModel):
     token_quota_used_percent: float = 0.0
     is_available: bool = True
     cooldown_remaining: int = 0
+    cooldown_until: str | None = None
+    last_limit_unit: str = ""
+    last_limit_value: int | None = None
+    last_limit_reason: str = ""
 
 
 class ModelStatsResponse(BaseModel):

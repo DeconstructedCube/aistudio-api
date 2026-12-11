@@ -24,3 +24,47 @@ export function formatTokenCount(tokens?: number | null): string {
   }
   return tokens.toLocaleString()
 }
+
+export function formatCooldown(seconds?: number | null): string {
+  if (seconds === null || seconds === undefined || Number.isNaN(seconds) || seconds <= 0) {
+    return '0秒'
+  }
+  const s = Math.ceil(seconds)
+  const days = Math.floor(s / 86400)
+  const hours = Math.floor((s % 86400) / 3600)
+  const mins = Math.floor((s % 3600) / 60)
+  const secs = s % 60
+  if (days > 0) {
+    return hours > 0 ? `${days}天${hours}时` : `${days}天`
+  }
+  if (hours > 0) {
+    return mins > 0 ? `${hours}时${mins}分` : `${hours}小时`
+  }
+  if (mins > 0) {
+    return secs > 0 ? `${mins}分${secs}秒` : `${mins}分`
+  }
+  return `${secs}秒`
+}
+
+export function formatUnlockTime(seconds?: number | null, untilIso?: string | null): string {
+  let target: Date | null = null
+  if (untilIso) {
+    const d = new Date(untilIso)
+    if (!Number.isNaN(d.getTime())) target = d
+  }
+  if (!target && seconds && seconds > 0) {
+    target = new Date(Date.now() + seconds * 1000)
+  }
+  if (!target) return ''
+  return target.toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+export function formatDurationMs(ms?: number | null): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms) || ms <= 0) return '-'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(ms >= 10000 ? 1 : 2)}s`
+}

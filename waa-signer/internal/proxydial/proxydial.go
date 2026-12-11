@@ -15,6 +15,9 @@ import (
 	"golang.org/x/net/proxy"
 )
 
+// ContextDialer 是按上下文建立网络连接的拨号器接口
+type ContextDialer = proxy.ContextDialer
+
 // connectTimeout 是代理握手与 CONNECT 响应的最长等待时间
 const connectTimeout = 30 * time.Second
 

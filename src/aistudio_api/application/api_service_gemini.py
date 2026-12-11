@@ -40,6 +40,7 @@ from aistudio_api.application.account_orchestrator import (
     record_rotator_event,
     try_switch_account,
 )
+from aistudio_api.application.call_history import call_history_store
 from aistudio_api.application.chat_service import (
     NormalizedGeminiRequest,
     normalize_gemini_request,
@@ -49,6 +50,7 @@ from aistudio_api.domain.errors import (
     AccountVerificationRequiredError,
     AistudioError,
     AuthError,
+    QuotaErrorInfo,
     RegionNotSupportedError,
     RequestError,
     SessionExpiredError,
@@ -57,6 +59,7 @@ from aistudio_api.domain.errors import (
     UsageLimitExceeded,
     is_transient_rpc_error,
     is_transport_error,
+    parse_quota_error_info,
     parse_upstream_grpc_error,
 )
 from aistudio_api.domain.models import (
@@ -132,6 +135,56 @@ def _is_request_generation_current(request_ctx: SessionContext | None) -> bool:
     )
 
 
+def _record_call_history(
+    *,
+    endpoint: str,
+    model: str,
+    status: Literal["success", "rate_limited", "error"],
+    http_status: int,
+    request_ctx: SessionContext | None,
+    stream: bool = False,
+    duration_ms: float = 0.0,
+    ttft_ms: float | None = None,
+    usage: dict[str, object] | None = None,
+    finish_reason: str | None = None,
+    error_message: str = "",
+    cooldown_seconds: int | None = None,
+    limit_unit: str = "",
+    limit_value: int | None = None,
+) -> None:
+    acc, acc_id = _request_account(request_ctx)
+    acc_name = ""
+    auth_user = request_ctx.auth_user if request_ctx is not None else ""
+    tier = request_ctx.tier if request_ctx is not None else ""
+    if acc is not None:
+        acc_name = (
+            getattr(acc, "email", None)
+            or getattr(acc, "name", None)
+            or str(getattr(acc, "id", "") or "")
+        )
+        auth_user = str(getattr(acc, "auth_user", None) or auth_user or "")
+        tier = str(getattr(acc, "tier", None) or tier or "")
+    call_history_store.record(
+        endpoint=endpoint,
+        model=model,
+        status=status,
+        http_status=http_status,
+        stream=stream,
+        duration_ms=duration_ms,
+        ttft_ms=ttft_ms,
+        account_id=acc_id or "",
+        account_name=acc_name,
+        auth_user=auth_user,
+        tier=tier,
+        usage=usage,
+        finish_reason=finish_reason,
+        error_message=error_message,
+        cooldown_seconds=cooldown_seconds,
+        limit_unit=limit_unit,
+        limit_value=limit_value,
+    )
+
+
 def _record_request_rotator_event(
     event: Literal["auth_error", "rate_limited", "error", "success"],
     *,
@@ -139,10 +192,13 @@ def _record_request_rotator_event(
     request_ctx: SessionContext | None,
     usage: dict[str, object] | None = None,
     daily: bool = False,
+    quota_info: QuotaErrorInfo | None = None,
 ) -> None:
     """只记录本次请求的当前代际账号，未知或已删除来源不影响新活跃账号。"""
     if request_ctx is None:
-        record_rotator_event(event, model=model, usage=usage, daily=daily)
+        record_rotator_event(
+            event, model=model, usage=usage, daily=daily, quota_info=quota_info
+        )
         return
     if not request_ctx.auth_file:
         return
@@ -155,27 +211,32 @@ def _record_request_rotator_event(
         or not _is_request_generation_current(request_ctx)
     ):
         return
-    if daily:
+    if daily or quota_info is not None:
         record_rotator_event(
-            event, model=model, usage=usage, account_id=account_id, daily=True
+            event,
+            model=model,
+            usage=usage,
+            account_id=account_id,
+            daily=daily,
+            quota_info=quota_info,
         )
     else:
         record_rotator_event(event, model=model, usage=usage, account_id=account_id)
 
 
 def _is_prepared_binding_current(prepared: PreparedRequest) -> bool:
-    """重放缓存签名时核对账户启用状态、代际、登录索引与订阅权益。"""
+    """重放缓存签名时核对绑定账户的启用状态、代际、登录索引与订阅权益（不受跨模型并发切换全局号影响）。"""
     account_svc = runtime_state.account_service
     if account_svc is None:
         return True
     ctx = prepared.ctx
-    account = account_svc.get_active_account()
+    if ctx is None or not ctx.auth_file:
+        return False
+    acc_id = Path(ctx.auth_file).parent.name
+    account = account_svc.get_account(acc_id)
     if (
-        ctx is None
-        or not ctx.auth_file
-        or account is None
+        account is None
         or not account.enabled
-        or Path(ctx.auth_file).parent.name != account.id
         or not _is_request_generation_current(ctx)
         or ctx.auth_user != account.auth_user
     ):
@@ -183,7 +244,6 @@ def _is_prepared_binding_current(prepared: PreparedRequest) -> bool:
     from aistudio_api.infrastructure.account.cookie_parser import normalize_benefit_tier
 
     return normalize_benefit_tier(ctx.tier) == normalize_benefit_tier(account.tier)
-
 
 async def _prepare_content_request(
     client: AIStudioClient,
@@ -498,11 +558,14 @@ def clean_upstream_error_message(raw_msg: str) -> str:
 
 
 def is_daily_quota_message(message: str) -> bool:
-    """判断上游清理后的错误消息是否明确指向“日配额耗尽”。"""
+    """判断上游清理后的错误消息是否明确指向“日配额/长周期配额耗尽”。"""
     lowered = (message or "").casefold()
-    return any(
-        marker in lowered for marker in ("daily", "per day", "per_day", "perday")
-    )
+    if any(
+        marker in lowered
+        for marker in ("daily", "per day", "per_day", "perday", "try again tomorrow")
+    ):
+        return True
+    return "usage limit" in lowered and ("resets in" in lowered or "hour" in lowered or "day" in lowered)
 
 
 def active_account_cooldown_remaining(account_id: str | None, model: str) -> float:
@@ -595,6 +658,9 @@ async def handle_attempt_exception(
     normalized_model: str | None,
     request_ctx: SessionContext | None = None,
     has_yielded_data: bool = False,
+    endpoint: str = "generateContent",
+    stream: bool = False,
+    duration_ms: float = 0.0,
 ) -> bool:
     """Handle per-attempt error classification and account switching.
 
@@ -626,6 +692,16 @@ async def handle_attempt_exception(
 
     if isinstance(exc, RegionNotSupportedError):
         runtime_state.record(target_model, "errors")
+        _record_call_history(
+            endpoint=endpoint,
+            model=target_model,
+            status="error",
+            http_status=403,
+            request_ctx=request_ctx,
+            stream=stream,
+            duration_ms=duration_ms,
+            error_message=str(exc),
+        )
         logger.warning(
             "出口节点地区受限 (未禁用账号 %s): model=%s, %s",
             failed_id or "unknown",
@@ -707,6 +783,16 @@ async def handle_attempt_exception(
         ):
             runtime_state.rotator.record_session_expired(failed_id, model=target_model)
         runtime_state.record(target_model, "errors")
+        _record_call_history(
+            endpoint=endpoint,
+            model=target_model,
+            status="error",
+            http_status=401,
+            request_ctx=request_ctx,
+            stream=stream,
+            duration_ms=duration_ms,
+            error_message=str(exc),
+        )
         raise HTTPException(
             401,
             detail={
@@ -758,6 +844,16 @@ async def handle_attempt_exception(
             logger.info("已切换账号重试 (%d/%d)", attempt + 1, max_retries)
             return True
         runtime_state.record(target_model, "errors")
+        _record_call_history(
+            endpoint=endpoint,
+            model=target_model,
+            status="error",
+            http_status=403,
+            request_ctx=request_ctx,
+            stream=stream,
+            duration_ms=duration_ms,
+            error_message=str(exc),
+        )
         raise HTTPException(
             403, detail={"message": str(exc), "type": "auth_error"}
         ) from exc
@@ -768,24 +864,63 @@ async def handle_attempt_exception(
             "auth_error", model=target_model, request_ctx=request_ctx
         )
         runtime_state.record(target_model, "errors")
+        _record_call_history(
+            endpoint=endpoint,
+            model=target_model,
+            status="error",
+            http_status=403,
+            request_ctx=request_ctx,
+            stream=stream,
+            duration_ms=duration_ms,
+            error_message=str(exc),
+        )
         raise HTTPException(
             403, detail={"message": str(exc), "type": "auth_error"}
         ) from exc
 
     if isinstance(exc, UsageLimitExceeded):
         upstream_detail = clean_upstream_error_message(str(exc))
-        is_daily_msg = is_daily_quota_message(upstream_detail)
+        quota_info = exc.quota_info or parse_quota_error_info(
+            upstream_detail, str(exc)
+        )
+        is_daily_msg = quota_info.is_daily or is_daily_quota_message(upstream_detail)
         runtime_state.record(target_model, "rate_limited")
         _record_request_rotator_event(
             "rate_limited",
             model=target_model,
             request_ctx=request_ctx,
             daily=is_daily_msg,
+            quota_info=quota_info,
+        )
+        cooldown_applied = active_account_cooldown_remaining(failed_id, target_model)
+        if cooldown_applied <= 0 and quota_info.retry_after_seconds:
+            cooldown_applied = quota_info.retry_after_seconds
+        _record_call_history(
+            endpoint=endpoint,
+            model=target_model,
+            status="rate_limited",
+            http_status=429,
+            request_ctx=request_ctx,
+            stream=stream,
+            duration_ms=duration_ms,
+            error_message=upstream_detail,
+            cooldown_seconds=round(cooldown_applied)
+            if cooldown_applied > 0
+            else None,
+            limit_unit=quota_info.unit,
+            limit_value=quota_info.limit,
         )
         logger.warning(
-            "账号触发 429 限流: model=%s, daily=%s, detail=%s",
+            "账号触发 429 限流: model=%s, daily=%s, unit=%s, limit=%s, retry_after=%s, cooldown=%ds, metric=%s, detail=%s",
             target_model,
             is_daily_msg,
+            quota_info.unit,
+            quota_info.limit if quota_info.limit is not None else "-",
+            f"{quota_info.retry_after_seconds:.2f}s"
+            if quota_info.retry_after_seconds is not None
+            else "-",
+            round(cooldown_applied),
+            quota_info.metric or "-",
             upstream_detail,
         )
         if (
@@ -802,23 +937,34 @@ async def handle_attempt_exception(
                 target_model,
             )
             return True
-        cooldown_remaining = active_account_cooldown_remaining(failed_id, target_model)
+        cooldown_remaining = cooldown_applied
         is_daily_quota = (
             is_daily_msg or cooldown_remaining > SHORT_RATE_LIMIT_COOLDOWN_SECONDS
         )
-        if is_daily_quota:
+        if quota_info.retry_after_seconds and quota_info.retry_after_seconds > SHORT_RATE_LIMIT_COOLDOWN_SECONDS:
+            retry_secs = max(1, round(cooldown_remaining))
+            message = (
+                f"Rate limit exceeded (HTTP 429, cooldown={retry_secs}s): "
+                f"{upstream_detail or 'upstream usage limit reached'}"
+            )
+        elif is_daily_quota:
             message = (
                 f"All accounts reached daily quota for model '{target_model}'. "
                 "Quota resets at 00:00 PST."
             )
         else:
             retry_hint = (
-                f"retry after ~{int(cooldown_remaining)}s"
+                f"retry after ~{max(1, int(cooldown_remaining + 0.99))}s"
                 if cooldown_remaining > 0
                 else "retry shortly"
             )
+            limit_hint = (
+                f" (limit={quota_info.limit}/{quota_info.unit})"
+                if quota_info.limit is not None and quota_info.unit in ("minute", "day")
+                else ""
+            )
             message = (
-                f"Rate limit exceeded (HTTP 429, {retry_hint}): "
+                f"Rate limit exceeded{limit_hint} (HTTP 429, {retry_hint}): "
                 f"{upstream_detail or 'upstream quota exhausted'}"
             )
         logger.warning(
@@ -828,7 +974,7 @@ async def handle_attempt_exception(
             is_daily_quota,
         )
         headers = (
-            {"Retry-After": str(max(1, int(cooldown_remaining)))}
+            {"Retry-After": str(max(1, int(cooldown_remaining + 0.99)))}
             if cooldown_remaining > 0
             else None
         )
@@ -881,6 +1027,16 @@ async def handle_attempt_exception(
         _record_request_rotator_event(
             "error", model=target_model, request_ctx=request_ctx
         )
+        _record_call_history(
+            endpoint=endpoint,
+            model=target_model,
+            status="error",
+            http_status=502,
+            request_ctx=request_ctx,
+            stream=stream,
+            duration_ms=duration_ms,
+            error_message=str(exc),
+        )
         logger.warning("上游传输中断 (502): %s", exc)
         raise HTTPException(
             502, detail={"message": str(exc), "type": "upstream_error"}
@@ -912,6 +1068,16 @@ async def handle_attempt_exception(
             if status_code == 404
             else "upstream_error"
         )
+        _record_call_history(
+            endpoint=endpoint,
+            model=target_model,
+            status="error",
+            http_status=status_code,
+            request_ctx=request_ctx,
+            stream=stream,
+            duration_ms=duration_ms,
+            error_message=clean_msg,
+        )
         logger.warning(
             "上游返回请求错误: status=%d, message=%s", status_code, clean_msg
         )
@@ -924,6 +1090,16 @@ async def handle_attempt_exception(
         _record_request_rotator_event(
             "error", model=target_model, request_ctx=request_ctx
         )
+        _record_call_history(
+            endpoint=endpoint,
+            model=target_model,
+            status="error",
+            http_status=500,
+            request_ctx=request_ctx,
+            stream=stream,
+            duration_ms=duration_ms,
+            error_message=str(exc),
+        )
         logger.warning("服务端处理异常: %s", exc)
         raise HTTPException(
             500, detail={"message": str(exc), "type": "server_error"}
@@ -931,6 +1107,16 @@ async def handle_attempt_exception(
 
     runtime_state.record(target_model, "errors")
     _record_request_rotator_event("error", model=target_model, request_ctx=request_ctx)
+    _record_call_history(
+        endpoint=endpoint,
+        model=target_model,
+        status="error",
+        http_status=500,
+        request_ctx=request_ctx,
+        stream=stream,
+        duration_ms=duration_ms,
+        error_message=str(exc),
+    )
     logger.error("请求处理发生未捕获异常: %s", exc)
     logger.debug("异常堆栈详情:", exc_info=True)
     raise HTTPException(
@@ -954,6 +1140,7 @@ async def _do_generate_content(
             break
         normalized = None
         request_ctx: SessionContext | None = None
+        attempt_start = time.perf_counter()
         try:
             normalized = normalize_gemini_request(req, model_path)
             ensured_ctx = await ensure_active_account(attempt, model=model_path)
@@ -1007,6 +1194,17 @@ async def _do_generate_content(
                 usage=output.usage,
                 finish_reason=final_fr,
             )
+            _record_call_history(
+                endpoint="generateContent",
+                model=normalized.model,
+                status="success",
+                http_status=200,
+                request_ctx=request_ctx,
+                stream=False,
+                duration_ms=(time.perf_counter() - attempt_start) * 1000,
+                usage=output.usage,
+                finish_reason=final_fr,
+            )
             pt = output.usage.get("prompt_tokens") if output.usage else 0
             ct = output.usage.get("completion_tokens") if output.usage else 0
             logger.info(
@@ -1021,7 +1219,10 @@ async def _do_generate_content(
                 candidates=[
                     GeminiCandidateResponse(
                         content=GeminiContentResponse(
-                            parts=to_gemini_parts(cand.parts if cand else []),
+                            parts=to_gemini_parts(
+                                cand.parts if cand else [],
+                                function_name_map=normalized.function_name_map,
+                            ),
                         ),
                         finishReason=final_fr,
                         index=0,
@@ -1053,6 +1254,9 @@ async def _do_generate_content(
                 model_path=model_path,
                 normalized_model=normalized.model if normalized else None,
                 request_ctx=request_ctx,
+                endpoint="generateContent",
+                stream=False,
+                duration_ms=(time.perf_counter() - attempt_start) * 1000,
             ):
                 # 403 单独计数，普通失败不能借用认证重试预算。
                 ordinary_attempt += 1
@@ -1173,8 +1377,8 @@ def format_sse_event(
     model_version: str | None = None,
     response_id: str | None = None,
     thought_signature: str | None = None,
+    function_name_map: dict[str, str] | None = None,
 ) -> str | None:
-    """Format a single Gemini streaming event into SSE chunk string."""
     if not text:
         return None
 
@@ -1233,7 +1437,11 @@ def format_sse_event(
 
     parts = [
         part.model_dump(mode="json", exclude_none=True)
-        for part in to_gemini_parts(candidate_parts, allow_empty_fallback=False)
+        for part in to_gemini_parts(
+            candidate_parts,
+            allow_empty_fallback=False,
+            function_name_map=function_name_map,
+        )
     ]
     if not parts:
         return None
@@ -1377,6 +1585,7 @@ def _build_gemini_streaming_response(
             buffered_thought_sig: ThoughtSignatureEvent | str | None = None
             saw_terminal_finish_reason = False
             stream_completed = False
+            ttft_ms: float | None = None
             last_stream_error: Exception | None = None
             auth_manager = Auth403RetryManager()
             max_retries = _effective_max_retries()
@@ -1392,6 +1601,8 @@ def _build_gemini_streaming_response(
                 latest_response_id = None
                 buffered_thought_sig = None
                 saw_terminal_finish_reason = False
+                attempt_start = time.perf_counter()
+                ttft_ms: float | None = None
                 try:
                     normalized = normalize_gemini_request(req, model_path)
                     ensured_ctx = await ensure_active_account(
@@ -1500,6 +1711,7 @@ def _build_gemini_streaming_response(
                                     model_version=normalized.model,
                                     response_id=latest_response_id,
                                     thought_signature=attach_sig,
+                                    function_name_map=normalized.function_name_map,
                                 )
                                 if chunk:
                                     buffered_thought_sig = None
@@ -1566,6 +1778,9 @@ def _build_gemini_streaming_response(
                         normalized_model=normalized.model if normalized else None,
                         request_ctx=request_ctx,
                         has_yielded_data=has_yielded_data,
+                        endpoint="streamGenerateContent",
+                        stream=True,
+                        duration_ms=(time.perf_counter() - attempt_start) * 1000,
                     ):
                         ordinary_attempt += 1
                         auth_manager.current_prepared = None
@@ -1582,6 +1797,7 @@ def _build_gemini_streaming_response(
                 request_ctx=request_ctx,
                 usage=final_usage,
             )
+            elapsed_total_ms = (time.perf_counter() - stream_start_time) * 1000
             if normalized is not None:
                 runtime_state.record(
                     normalized.model,
@@ -1589,7 +1805,18 @@ def _build_gemini_streaming_response(
                     usage=final_usage,
                     finish_reason=final_finish_reason,
                 )
-            elapsed_total_ms = (time.perf_counter() - stream_start_time) * 1000
+                _record_call_history(
+                    endpoint="streamGenerateContent",
+                    model=normalized.model,
+                    status="success",
+                    http_status=200,
+                    request_ctx=request_ctx,
+                    stream=True,
+                    duration_ms=elapsed_total_ms,
+                    ttft_ms=ttft_ms,
+                    usage=final_usage,
+                    finish_reason=final_finish_reason,
+                )
             pt = final_usage.get("prompt_tokens") if final_usage else 0
             ct = final_usage.get("completion_tokens") if final_usage else 0
             logger.info(
@@ -1636,6 +1863,7 @@ async def handle_gemini_decisions(
         if ordinary_attempt >= max_retries:
             break
         request_ctx: SessionContext | None = None
+        attempt_start = time.perf_counter()
         try:
             ensured_ctx = await ensure_active_account(attempt, model=norm_model)
             effective_ctx = auth_manager.resolve_pinned_context(client) or (
@@ -1711,6 +1939,17 @@ async def handle_gemini_decisions(
                 usage=rotator_usage,
                 finish_reason="STOP",
             )
+            _record_call_history(
+                endpoint="createDecision",
+                model=norm_model,
+                status="success",
+                http_status=200,
+                request_ctx=request_ctx,
+                stream=False,
+                duration_ms=(time.perf_counter() - attempt_start) * 1000,
+                usage=rotator_usage,
+                finish_reason="STOP",
+            )
             raw_answers = result.get("answers")
             answers = raw_answers if isinstance(raw_answers, dict) else {}
             raw_mods = usage_map.get("input_tokens_by_modality")
@@ -1752,6 +1991,9 @@ async def handle_gemini_decisions(
                 model_path=norm_model,
                 normalized_model=norm_model,
                 request_ctx=request_ctx,
+                endpoint="createDecision",
+                stream=False,
+                duration_ms=(time.perf_counter() - attempt_start) * 1000,
             ):
                 ordinary_attempt += 1
                 auth_manager.current_prepared = None
@@ -1787,23 +2029,22 @@ async def handle_gemini_count_tokens(
             },
         )
 
-    if (
-        effective_req.systemInstruction is not None
-        and effective_req.systemInstruction.parts
-    ) or effective_req.tools:
-        # 当前计数 RPC 只承载 contents，拒绝静默丢弃会影响计数的字段。
-        raise HTTPException(
-            400,
-            detail={
-                "message": "countTokens currently supports contents only; systemInstruction and tools are not supported.",
-                "type": "bad_request",
-            },
-        )
-
     normalized = normalize_gemini_request(effective_req, model_path)
+    from aistudio_api.infrastructure.gateway.wire_types import AistudioGenerationConfig
+
+    count_gc: AistudioGenerationConfig | None = None
+    if (
+        normalized.generation_config_overrides
+        and normalized.generation_config_overrides.get("media_resolution") is not None
+    ):
+        count_gc = AistudioGenerationConfig()
+        count_gc.media_resolution = normalized.generation_config_overrides[
+            "media_resolution"
+        ]
     last_error: Exception | None = None
     max_retries = _effective_max_retries()
     for attempt in range(max_retries):
+        attempt_start = time.perf_counter()
         ensured_ctx = await ensure_active_account(attempt, model=normalized.model)
         request_ctx = (
             ensured_ctx
@@ -1811,17 +2052,19 @@ async def handle_gemini_count_tokens(
             else _request_context_snapshot(client)
         )
         try:
+            count_kwargs: dict[str, object] = {
+                "model": normalized.model,
+                "contents": normalized.contents,
+            }
+            if normalized.system_instruction is not None:
+                count_kwargs["system_instruction"] = normalized.system_instruction
+            if normalized.tools is not None:
+                count_kwargs["tools"] = normalized.tools
+            if count_gc is not None:
+                count_kwargs["generation_config"] = count_gc
             if isinstance(ensured_ctx, SessionContext):
-                res = await client.count_tokens(
-                    model=normalized.model,
-                    contents=normalized.contents,
-                    ctx=ensured_ctx,
-                )
-            else:
-                res = await client.count_tokens(
-                    model=normalized.model,
-                    contents=normalized.contents,
-                )
+                count_kwargs["ctx"] = ensured_ctx
+            res = await client.count_tokens(**count_kwargs)  # type: ignore[arg-type]
             raw_cached = res.get("cachedContentTokenCount")
             cached_count = (
                 int(str(raw_cached))
@@ -1834,8 +2077,19 @@ async def handle_gemini_count_tokens(
                 if isinstance(raw_details, list)
                 else None
             )
+            total_tok = int(str(res.get("totalTokens") or 0))
+            _record_call_history(
+                endpoint="countTokens",
+                model=normalized.model,
+                status="success",
+                http_status=200,
+                request_ctx=request_ctx,
+                stream=False,
+                duration_ms=(time.perf_counter() - attempt_start) * 1000,
+                usage={"prompt_tokens": total_tok, "completion_tokens": 0, "total_tokens": total_tok},
+            )
             return GeminiCountTokensResponse(
-                totalTokens=int(str(res.get("totalTokens") or 0)),
+                totalTokens=total_tok,
                 cachedContentTokenCount=cached_count,
                 promptTokensDetails=details,
             )
@@ -1847,6 +2101,9 @@ async def handle_gemini_count_tokens(
                 model_path=model_path,
                 normalized_model=normalized.model,
                 request_ctx=request_ctx,
+                endpoint="countTokens",
+                stream=False,
+                duration_ms=(time.perf_counter() - attempt_start) * 1000,
             ):
                 continue
             raise

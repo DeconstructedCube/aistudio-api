@@ -55,7 +55,9 @@ class GeminiVideoMetadata(BaseModel):
         default=None, validation_alias=AliasChoices("endOffset", "end_offset")
     )
     fps: float | None = None
-
+    videoMode: str | int | None = Field(
+        default=None, validation_alias=AliasChoices("videoMode", "video_mode")
+    )
 
 class GeminiSpeechMetadata(BaseModel):
     speaker: str | None = None
@@ -125,6 +127,12 @@ class GeminiTool(BaseModel):
     urlContext: dict[str, object] | None = Field(
         default=None, validation_alias=AliasChoices("urlContext", "url_context")
     )
+    computerUse: dict[str, object] | None = Field(
+        default=None, validation_alias=AliasChoices("computerUse", "computer_use")
+    )
+    mcpServers: list[dict[str, object]] | None = Field(
+        default=None, validation_alias=AliasChoices("mcpServers", "mcp_servers")
+    )
     functionDeclarations: list[dict[str, object]] | None = Field(
         default=None,
         validation_alias=AliasChoices(
@@ -134,7 +142,6 @@ class GeminiTool(BaseModel):
             "function_declaration",
         ),
     )
-
     @field_validator("functionDeclarations", mode="before")
     @classmethod
     def _coerce_function_declarations(cls, v: object) -> object:
@@ -209,7 +216,6 @@ class GeminiGenerationConfig(BaseModel):
     maxOutputTokens: StrictInt | None = Field(
         default=None,
         ge=1,
-        le=65536,
         validation_alias=AliasChoices("maxOutputTokens", "max_output_tokens"),
     )
     responseModalities: list[str] | None = Field(
@@ -304,7 +310,10 @@ class GeminiCountTokensRequest(BaseModel):
         validation_alias=AliasChoices("systemInstruction", "system_instruction"),
     )
     tools: list[GeminiTool] | None = None
-
+    cachedContent: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("cachedContent", "cached_content"),
+    )
 
 class GeminiDecisionQuestion(BaseModel):
     type: str

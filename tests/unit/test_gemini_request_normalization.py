@@ -941,8 +941,8 @@ def test_normalize_gemini_request_enforces_gemini4_thinking_and_cached_content_a
         with pytest.raises(ValueError, match="gemini-4"):
             normalize_gemini_request(req, "gemini-4-hydrogen")
 
-    # maxOutputTokens strictly 1..65536 and rejects bool
-    for bad_max in (0, -5, 65537, True):
+    # maxOutputTokens strictly >= 1, rejects bool, and allows >65536 for Gemini 4 continuation
+    for bad_max in (0, -5, True):
         with pytest.raises(ValidationError):
             GeminiGenerateContentRequest.model_validate(
                 {
@@ -950,6 +950,14 @@ def test_normalize_gemini_request_enforces_gemini4_thinking_and_cached_content_a
                     "generationConfig": {"maxOutputTokens": bad_max},
                 }
             )
+    high_max_req = GeminiGenerateContentRequest.model_validate(
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+            "generationConfig": {"maxOutputTokens": 131072},
+        }
+    )
+    assert high_max_req.generationConfig is not None
+    assert high_max_req.generationConfig.maxOutputTokens == 131072
 
     # cachedContent rejected on hydrogen/neon when drop_unsupported_params=false
     strict_cfg = tmp_path / "strict_cached.yaml"

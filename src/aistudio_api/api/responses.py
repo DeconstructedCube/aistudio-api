@@ -96,6 +96,7 @@ def to_gemini_parts(
     candidate_parts: Sequence[CandidatePart],
     *,
     allow_empty_fallback: bool = True,
+    function_name_map: dict[str, str] | None = None,
 ) -> list[GeminiPartResponse]:
     parts: list[GeminiPartResponse] = []
     for part in candidate_parts:
@@ -133,7 +134,12 @@ def to_gemini_parts(
             )
         elif part.kind == "function_call":
             fc = part.payload or {}
-            fc_name = str(fc.get("name") or "unknown")
+            raw_fc_name = str(fc.get("name") or "unknown")
+            fc_name = (
+                function_name_map.get(raw_fc_name, raw_fc_name)
+                if function_name_map
+                else raw_fc_name
+            )
             payload = GeminiFunctionCallPayload(name=fc_name)
             if "args" in fc:
                 payload.args = fc["args"]
@@ -154,7 +160,12 @@ def to_gemini_parts(
             )
         elif part.kind == "function_response":
             fr = part.payload or {}
-            fr_name = str(fr.get("name") or "unknown")
+            raw_fr_name = str(fr.get("name") or "unknown")
+            fr_name = (
+                function_name_map.get(raw_fr_name, raw_fr_name)
+                if function_name_map
+                else raw_fr_name
+            )
             resp_payload = GeminiFunctionResponsePayload(name=fr_name)
             if "args" in fr:
                 resp_payload.response = fr["args"]

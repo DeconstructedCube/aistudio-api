@@ -28,6 +28,7 @@ from aistudio_api.application.account_service import AccountService
 from aistudio_api.config import settings
 from aistudio_api.domain.errors import (
     AuthError,
+    QuotaErrorInfo,
     SessionExpiredError,
     TransportError,
     UsageLimitExceeded,
@@ -259,7 +260,11 @@ async def test_decision_replay_revalidates_cached_account_context(
             else:
                 first.tier = "Pro"
             raise AuthError("permission denied")
-        assert kwargs["prepared"] is not original
+        if changed == "account":
+            # Global active account change does not invalidate an active per-request lease
+            assert kwargs["prepared"] is original
+        else:
+            assert kwargs["prepared"] is not original
         return _decision_success()
 
     ready_client.prepare_decision_request.side_effect = prepare
@@ -268,7 +273,8 @@ async def test_decision_replay_revalidates_cached_account_context(
     response = await gemini.handle_gemini_decisions(_decision_request(), ready_client)
 
     assert response.answers["damaged"]["noul"] == 0.9
-    assert ready_client.prepare_decision_request.await_count == 2
+    expected_prepares = 1 if changed == "account" else 2
+    assert ready_client.prepare_decision_request.await_count == expected_prepares
     assert ready_client.create_decision.await_count == 2
 
 
@@ -344,8 +350,15 @@ async def test_count_tokens_error_uses_pre_request_account_snapshot(
         assert switch_args is not None
         assert switch_args.kwargs["failed_account_id"] == first.id
         if isinstance(failure, UsageLimitExceeded):
-            rotator.record_rate_limited.assert_called_once_with(
-                first.id, model="models/gemini-3.8-flash"
+            rotator.record_rate_limited.assert_called_once()
+            assert rotator.record_rate_limited.call_args.args == (first.id,)
+            assert (
+                rotator.record_rate_limited.call_args.kwargs["model"]
+                == "models/gemini-3.8-flash"
+            )
+            assert isinstance(
+                rotator.record_rate_limited.call_args.kwargs.get("quota_info"),
+                QuotaErrorInfo,
             )
         else:
             rotator.record_error.assert_called_once_with(
@@ -437,22 +450,22 @@ async def test_count_tokens_old_401_does_not_disable_reimported_generation(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize(
-    "unsupported",
+    "extra_field",
     [
         {"systemInstruction": {"parts": [{"text": "System prompt."}]}},
         {"tools": [{"functionDeclarations": [{"name": "lookup"}]}]},
     ],
 )
-async def test_count_tokens_rejects_unsupported_fields_in_both_inputs(
+async def test_count_tokens_forwards_system_instruction_and_tools_in_both_inputs(
     ready_client: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
     nested: bool,
-    unsupported: dict[str, object],
+    extra_field: dict[str, object],
 ) -> None:
     monkeypatch.setattr(settings, "api_keys", frozenset())
     content = {
         "contents": [{"parts": [{"text": "Count these tokens."}]}],
-        **unsupported,
+        **extra_field,
     }
     payload = {"generateContentRequest": content} if nested else content
     app.dependency_overrides[get_client] = lambda: ready_client
@@ -466,10 +479,14 @@ async def test_count_tokens_rejects_unsupported_fields_in_both_inputs(
     finally:
         app.dependency_overrides.clear()
 
-    assert response.status_code == 400
-    assert response.json()["error"]["status"] == "INVALID_ARGUMENT"
-    assert "contents only" in response.json()["error"]["message"]
-    ready_client.count_tokens.assert_not_awaited()
+    assert response.status_code == 200
+    assert response.json()["totalTokens"] == 3
+    ready_client.count_tokens.assert_awaited_once()
+    call_kwargs = ready_client.count_tokens.call_args.kwargs
+    if "systemInstruction" in extra_field:
+        assert call_kwargs.get("system_instruction") is not None
+    if "tools" in extra_field:
+        assert call_kwargs.get("tools") is not None
 
 
 @pytest.mark.asyncio
@@ -735,7 +752,13 @@ async def test_preparation_failure_keeps_original_account_snapshot(
         if isinstance(failure, SessionExpiredError):
             assert switch.await_args.kwargs["expected_cookie_id"] == first.cookie_id
         elif isinstance(failure, UsageLimitExceeded):
-            rotator.record_rate_limited.assert_called_once_with(first.id, model=model)
+            rotator.record_rate_limited.assert_called_once()
+            assert rotator.record_rate_limited.call_args.args == (first.id,)
+            assert rotator.record_rate_limited.call_args.kwargs["model"] == model
+            assert isinstance(
+                rotator.record_rate_limited.call_args.kwargs.get("quota_info"),
+                QuotaErrorInfo,
+            )
         else:
             rotator.record_error.assert_called_once_with(first.id, model=model)
         rotator.record_success.assert_not_called()

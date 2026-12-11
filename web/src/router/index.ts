@@ -3,6 +3,7 @@ import { useAuthStore } from '@/stores/auth.ts'
 const LoginView = () => import('@/views/LoginView.vue')
 const DashboardView = () => import('@/views/DashboardView.vue')
 const AccountsView = () => import('@/views/AccountsView.vue')
+const CallLogsView = () => import('@/views/CallLogsView.vue')
 const SettingsView = () => import('@/views/SettingsView.vue')
 
 const routes: RouteRecordRaw[] = [
@@ -23,6 +24,12 @@ const routes: RouteRecordRaw[] = [
     name: 'accounts',
     component: AccountsView,
     meta: { title: '账号管理' },
+  },
+  {
+    path: '/logs',
+    name: 'logs',
+    component: CallLogsView,
+    meta: { title: '调用记录' },
   },
   {
     path: '/settings',

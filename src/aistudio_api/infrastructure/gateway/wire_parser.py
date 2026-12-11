@@ -1087,6 +1087,12 @@ def parse_response_chunk(chunk: object) -> Candidate:
             else None
         )
         candidate.safety_ratings = raw_ratings if isinstance(raw_ratings, list) else []
+        if (
+            len(raw_candidate) > 8
+            and isinstance(raw_candidate[8], str)
+            and raw_candidate[8]
+        ):
+            candidate.continuation_token = raw_candidate[8]
 
     # Parse PromptFeedback (chunk[1]: [blockReason, safetyRatings, blockReasonMessage])
     if len(chunk) > WIRE_CHUNK_PROMPT_FEEDBACK_INDEX:
@@ -1180,10 +1186,14 @@ def parse_text_output(raw: str) -> ModelOutput:
             merged.finish_message = parsed.finish_message
         if parsed.safety_ratings:
             merged.safety_ratings = parsed.safety_ratings
+        if parsed.continuation_token:
+            merged.continuation_token = parsed.continuation_token
     merged.parts = _merge_audio_candidate_parts(merged.parts)
     merged.images = merge_audio_images(merged.images)
     merged.reasoning_images = merge_audio_images(merged.reasoning_images)
     output.candidates = [merged]
+    if merged.continuation_token:
+        output.continuation_token = merged.continuation_token
     return output
 
 
@@ -1332,14 +1342,19 @@ def parse_decision_response(raw_text: str) -> dict[str, object]:
     }
 
 
-def parse_count_tokens_response(raw_text: str) -> dict[str, object]:
+def parse_count_tokens_response(
+    raw_text: str, *, has_system_instruction: bool = False
+) -> dict[str, object]:
     """Parse MakerSuiteService/CountTokens JSPB response."""
     outer = _parse_auxiliary_rpc_array(raw_text, "CountTokens")
     raw_total = outer[0] if outer else None
     total = _coerce_int(raw_total)
     if raw_total is not None and total is None:
         raise TransportError("CountTokens 响应 token 总数不是整数。")
-    result: dict[str, object] = {"totalTokens": total or 0}
+    raw_total_tokens = total or 0
+    if has_system_instruction:
+        raw_total_tokens = max(0, raw_total_tokens - 1)
+    result: dict[str, object] = {"totalTokens": raw_total_tokens}
     cached = _coerce_int(outer[3] if len(outer) > 3 else None)
     if cached is not None:
         result["cachedContentTokenCount"] = cached
@@ -1351,6 +1366,8 @@ def parse_count_tokens_response(raw_text: str) -> dict[str, object]:
                 m_code = _coerce_int(entry[0])
                 t_cnt = _coerce_int(entry[1])
                 if m_code is not None and t_cnt is not None:
+                    if has_system_instruction and m_code == 1:
+                        t_cnt = max(0, t_cnt - 1)
                     details.append(
                         {
                             "modality": modality_map.get(

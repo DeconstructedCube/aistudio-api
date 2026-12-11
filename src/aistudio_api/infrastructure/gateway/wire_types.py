@@ -311,8 +311,9 @@ class AistudioPart:
     thought_signature: str | None = None
     thought: bool = False
     video_metadata: dict[str, object] | None = None
+    video_mode: int | None = None
     speech_metadata: dict[str, object] | None = None
-
+    external_media_url: str | None = None
     def to_wire(self) -> list[object]:
         wire = JspbArray()
         if self.thought:
@@ -321,6 +322,9 @@ class AistudioPart:
             wire[PartIndex.THOUGHT_SIGNATURE] = normalize_thought_signature(
                 self.thought_signature
             )
+        if self.external_media_url:
+            wire[PartIndex.EXTERNAL_MEDIA] = [self.external_media_url]
+            return wire.compact()
         if self.file_id:
             wire[PartIndex.FILE_DATA] = [self.file_id]
             return wire.compact()
@@ -328,10 +332,14 @@ class AistudioPart:
             mime, b64 = self.inline_data
             wire[PartIndex.INLINE_DATA] = [mime, encode_wire_base64_str(b64)]
             if self.video_metadata:
-                wire[40] = self.video_metadata
+                wire[PartIndex.VIDEO_METADATA] = _encode_video_metadata_wire(self.video_metadata)
+            if self.video_mode is not None:
+                wire[PartIndex.VIDEO_MODE] = self.video_mode
             return wire.compact()
         if self.video_metadata:
-            wire[40] = self.video_metadata
+            wire[PartIndex.VIDEO_METADATA] = _encode_video_metadata_wire(self.video_metadata)
+            if self.video_mode is not None:
+                wire[PartIndex.VIDEO_MODE] = self.video_mode
             return wire.compact()
         if self.function_call:
             name, args = self.function_call[0], self.function_call[1]
@@ -376,6 +384,21 @@ class AistudioPart:
             sty = self.speech_metadata.get("style")
             wire[40] = [spk, sty] if sty else [spk]
         return wire.compact()
+
+def _encode_video_metadata_wire(vm: dict[str, object] | None) -> list[object] | None:
+    if not isinstance(vm, dict) or not vm:
+        return None
+    start = vm.get("startOffset") or vm.get("start_offset")
+    end = vm.get("endOffset") or vm.get("end_offset")
+    fps = vm.get("fps")
+    wire: list[object] = [
+        start,
+        end,
+        fps if isinstance(fps, (int, float)) and not isinstance(fps, bool) else None,
+    ]
+    while wire and wire[-1] is None:
+        wire.pop()
+    return wire or None
 
 
 def _encode_wire_args(value):
@@ -445,4 +468,5 @@ class AistudioRequest:
     request_flag: int | None = None
     session_token: str | None = None
     location: list | None = None
+    continuation_token: str | None = None
     raw_body: list = field(default_factory=list)

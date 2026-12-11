@@ -6,12 +6,12 @@ import asyncio
 import time
 
 from aistudio_api.api.state import runtime_state
+from aistudio_api.domain.errors import QuotaErrorInfo
 from aistudio_api.infrastructure.gateway.session import GatewaySession, SessionContext
 from aistudio_api.infrastructure.utils.logger import get_logger
 
 logger = get_logger("orchestrator")
 MAX_RETRIES = 5
-
 
 def get_max_retries() -> int:
     """Resolve effective max_retries from config.yaml (or respect test-monkeypatched MAX_RETRIES)."""
@@ -558,6 +558,7 @@ def record_rotator_event(
     account_id: str | None = None,
     *,
     daily: bool = False,
+    quota_info: QuotaErrorInfo | None = None,
 ) -> None:
     """记录指定账号事件；未指定时沿用活跃账号，显式未知目标不能回退。"""
     rotator = runtime_state.rotator
@@ -579,15 +580,16 @@ def record_rotator_event(
     if event == "success":
         rotator.record_success(target_account_id, model=model, usage=usage)
     elif event == "rate_limited":
+        kwargs: dict[str, object] = {"model": model}
         if daily:
-            rotator.record_rate_limited(target_account_id, model=model, daily=True)
-        else:
-            rotator.record_rate_limited(target_account_id, model=model)
+            kwargs["daily"] = True
+        if quota_info is not None:
+            kwargs["quota_info"] = quota_info
+        rotator.record_rate_limited(target_account_id, **kwargs)  # type: ignore[arg-type]
     elif event == "auth_error":
         rotator.record_auth_error(target_account_id, model=model)
     elif event == "error":
         rotator.record_error(target_account_id, model=model)
-
 
 __all__ = [
     "MAX_RETRIES",

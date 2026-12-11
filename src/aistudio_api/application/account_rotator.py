@@ -11,15 +11,16 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from aistudio_api.config import resolve_rotator_state_file, settings
+from aistudio_api.domain.errors import QuotaErrorInfo
+from aistudio_api.infrastructure.gateway.model_defaults import normalize_model_name
 from aistudio_api.infrastructure.utils.common import atomic_write_json
+from aistudio_api.infrastructure.utils.logger import get_logger
 
 if TYPE_CHECKING:
     from aistudio_api.infrastructure.account.account_store import (
         AccountMeta,
         AccountStore,
     )
-from aistudio_api.infrastructure.gateway.model_defaults import normalize_model_name
-from aistudio_api.infrastructure.utils.logger import get_logger
 
 logger = get_logger("rotator")
 
@@ -77,10 +78,14 @@ class AccountModelDailyStats:
     last_used: float = 0.0
     cooldown_until: float = 0.0
     drip_mode: bool = False
+    last_limit_metric: str = ""
+    last_limit_value: int | None = None
+    last_limit_unit: str = ""
+    last_limit_reason: str = ""
+    last_limit_retry_after: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
-
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> AccountModelDailyStats:
         def _as_int(v: object) -> int:
@@ -108,8 +113,16 @@ class AccountModelDailyStats:
             last_used=_as_float(data.get("last_used")),
             cooldown_until=_as_float(data.get("cooldown_until")),
             drip_mode=bool(data.get("drip_mode")),
+            last_limit_metric=str(data.get("last_limit_metric") or ""),
+            last_limit_value=_as_int(data["last_limit_value"])
+            if data.get("last_limit_value") is not None
+            else None,
+            last_limit_unit=str(data.get("last_limit_unit") or ""),
+            last_limit_reason=str(data.get("last_limit_reason") or ""),
+            last_limit_retry_after=_as_float(data["last_limit_retry_after"])
+            if data.get("last_limit_retry_after") is not None
+            else None,
         )
-
 
 @dataclass
 class AccountStats:
@@ -163,12 +176,29 @@ class AccountStats:
         self.total_errors = val
 
     def _check_date_reset(self, current_la: str) -> None:
-        """若跨入新的一天（美西 00:00 PST），自动清零今日模型统计。"""
+        """若跨入新的一天（美西 00:00 PST），自动清零今日模型统计，但保留未到期的显式 429 冷却锁定。"""
         if not self.daily_date_la:
             self.daily_date_la = current_la
             return
         if self.daily_date_la < current_la:
-            self.daily_models.clear()
+            now = time.time()
+            preserved: dict[str, AccountModelDailyStats] = {}
+            for m_key, m_stats in self.daily_models.items():
+                if (
+                    m_stats.last_limit_retry_after is not None
+                    and m_stats.last_limit_retry_after > 0
+                    and m_stats.cooldown_until > now
+                ):
+                    preserved[m_key] = AccountModelDailyStats(
+                        cooldown_until=m_stats.cooldown_until,
+                        drip_mode=m_stats.drip_mode,
+                        last_limit_metric=m_stats.last_limit_metric,
+                        last_limit_value=m_stats.last_limit_value,
+                        last_limit_unit=m_stats.last_limit_unit,
+                        last_limit_reason=m_stats.last_limit_reason,
+                        last_limit_retry_after=m_stats.last_limit_retry_after,
+                    )
+            self.daily_models = preserved
             self.daily_date_la = current_la
 
     def get_model_daily(self, model: str | None) -> AccountModelDailyStats:
@@ -206,6 +236,9 @@ class AccountStats:
         current_la = get_pacific_date_key(now)
         self._check_date_reset(current_la)
 
+        global_stats = self.daily_models.get("general")
+        if global_stats and global_stats.cooldown_until > now:
+            return False
         if model:
             for key in self._quota_siblings(model):
                 m_stats = self.daily_models.get(key)
@@ -213,7 +246,6 @@ class AccountStats:
                     return False
 
         return True
-
     def get_cooldown_remaining(self, model: str | None = None) -> float:
         """获取距离配额刷新的剩余秒数。"""
         now = time.time()
@@ -221,8 +253,12 @@ class AccountStats:
         self._check_date_reset(current_la)
         if self.session_expired:
             return 0.0
+        global_cd = 0.0
+        global_stats = self.daily_models.get("general")
+        if global_stats and global_stats.cooldown_until > now:
+            global_cd = global_stats.cooldown_until - now
         if model:
-            max_cd = 0.0
+            max_cd = global_cd
             for key in self._quota_siblings(model):
                 m_stats = self.daily_models.get(key)
                 if m_stats and m_stats.cooldown_until > now:
@@ -236,7 +272,6 @@ class AccountStats:
             ),
             default=0.0,
         )
-
     def record_success(
         self, model: str | None = None, usage: dict[str, object] | None = None
     ) -> None:
@@ -251,6 +286,8 @@ class AccountStats:
         m_stats.success += 1
         m_stats.last_used = now
         m_stats.cooldown_until = 0.0
+        m_stats.last_limit_reason = ""
+        m_stats.last_limit_retry_after = None
         if not m_stats.drip_mode:
             m_stats.rate_limited = 0
         if model:
@@ -258,6 +295,8 @@ class AccountStats:
                 sib_stats = self.daily_models.get(key)
                 if sib_stats is not None:
                     sib_stats.cooldown_until = 0.0
+                    sib_stats.last_limit_reason = ""
+                    sib_stats.last_limit_retry_after = None
                     if not sib_stats.drip_mode:
                         sib_stats.rate_limited = 0
 
@@ -277,7 +316,11 @@ class AccountStats:
             m_stats.total_tokens += tt if tt else (pt + ct)
 
     def record_rate_limited(
-        self, model: str | None = None, *, daily: bool = False
+        self,
+        model: str | None = None,
+        *,
+        daily: bool = False,
+        quota_info: QuotaErrorInfo | None = None,
     ) -> None:
         now = time.time()
         self.total_requests += 1
@@ -285,10 +328,31 @@ class AccountStats:
         self.last_rate_limited = now
         cooldown_seconds = get_seconds_until_pacific_midnight()
 
-        m_stats = self.get_model_daily(model)
+        target_key = (
+            "general"
+            if (quota_info is not None and quota_info.is_global)
+            else model
+        )
+        m_stats = self.get_model_daily(target_key)
         m_stats.requests += 1
         m_stats.rate_limited += 1
         m_stats.last_used = now
+        if quota_info is not None:
+            if quota_info.metric:
+                m_stats.last_limit_metric = quota_info.metric
+            if quota_info.limit is not None:
+                m_stats.last_limit_value = quota_info.limit
+            if quota_info.unit:
+                m_stats.last_limit_unit = quota_info.unit
+            reason_text = (quota_info.description or quota_info.raw_message or "").strip()
+            if reason_text:
+                m_stats.last_limit_reason = reason_text[:240]
+            if (
+                quota_info.retry_after_seconds is not None
+                and quota_info.retry_after_seconds > 0
+            ):
+                m_stats.last_limit_retry_after = quota_info.retry_after_seconds
+
         from aistudio_api.infrastructure.gateway.model_defaults import (
             get_configured_rotator_settings,
         )
@@ -301,9 +365,44 @@ class AccountStats:
         cd_drip = float(str(cooldowns["rate_limited_drip"]))
         cd_drip_ext = float(str(cooldowns["rate_limited_drip_extended"]))
 
-        if daily:
+        explicit_retry = (
+            quota_info.retry_after_seconds
+            if quota_info is not None
+            and quota_info.retry_after_seconds is not None
+            and quota_info.retry_after_seconds > 0
+            else None
+        )
+        effective_daily = daily or (quota_info is not None and quota_info.is_daily)
+        if explicit_retry is not None and (
+            effective_daily
+            or explicit_retry > 120.0
+            or (quota_info is not None and quota_info.unit in ("day", "zero"))
+        ):
+            # 上游已返回明确重置时长（如 "resets in 8 hours, 56 minutes"），严格按该时长禁用。
+            if effective_daily or explicit_retry >= 300.0:
+                m_stats.drip_mode = True
+            effective_cooldown = max(1.0, explicit_retry)
+        elif effective_daily:
             m_stats.drip_mode = True
             effective_cooldown = max(1.0, cooldown_seconds)
+        elif quota_info is not None and quota_info.unit == "minute":
+            raw_retry = (
+                (explicit_retry + 0.5)
+                if explicit_retry is not None
+                else cd_short
+            )
+            effective_cooldown = min(max(1.0, raw_retry), 120.0, max(1.0, cooldown_seconds))
+        elif quota_info is not None and quota_info.unit == "zero":
+            effective_cooldown = min(max(60.0, cd_drip_ext), max(1.0, cooldown_seconds))
+        elif quota_info is not None and quota_info.unit == "unknown":
+            escalate_steps = (60.0, 300.0, 900.0, 1800.0, 3600.0)
+            idx = min(max(0, m_stats.rate_limited - 1), len(escalate_steps) - 1)
+            base_cd = escalate_steps[idx]
+            if explicit_retry is not None:
+                base_cd = max(base_cd, explicit_retry + 0.5)
+            if idx >= 2:
+                m_stats.drip_mode = True
+            effective_cooldown = min(base_cd, max(1.0, cooldown_seconds))
         else:
             is_drip = m_stats.drip_mode
             limit_count = m_stats.rate_limited
@@ -316,7 +415,6 @@ class AccountStats:
                 cooldown_duration = cd_drip
             effective_cooldown = min(cooldown_duration, max(1.0, cooldown_seconds))
         m_stats.cooldown_until = now + effective_cooldown
-
     def record_error(self, model: str | None = None) -> None:
         now = time.time()
         self.total_requests += 1
@@ -364,6 +462,8 @@ class AccountStats:
                     st.cooldown_until = 0.0
                     st.rate_limited = 0
                     st.drip_mode = False
+                    st.last_limit_reason = ""
+                    st.last_limit_retry_after = None
         else:
             self.auth_errors = 0
             self.session_expired = False
@@ -372,6 +472,8 @@ class AccountStats:
                 st.cooldown_until = 0.0
                 st.rate_limited = 0
                 st.drip_mode = False
+                st.last_limit_reason = ""
+                st.last_limit_retry_after = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -487,12 +589,13 @@ class AccountRotator:
         self._save_task: asyncio.Task[None] | None = None
         self._dispatch_seq: int = 0
         self._last_dispatch_seq: dict[str, int] = {}
+        self._inflight_counts: dict[str, int] = {}
+        self._observed_limits: dict[str, dict[str, object]] = {}
         self.load_state()
         self.cleanup_ghost_accounts()
         for account in self._store.list_accounts():
             if account.id not in self._stats:
                 self._stats[account.id] = AccountStats(account_id=account.id)
-
     def load_state(self) -> None:
         """从持久化文件恢复账号统计状态。"""
         if not settings.persist_rotator:
@@ -530,26 +633,43 @@ class AccountRotator:
     def _schedule_debounced_save(self, delay: float = 2.0) -> None:
         if not settings.persist_rotator:
             return
-        now = time.time()
-        if now - self._last_saved_time >= 5.0:
-            self.save_state()
-            return
-
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             self.save_state()
             return
 
+        now = time.time()
+        if now - self._last_saved_time >= 5.0:
+            if self._save_task is None or self._save_task.done():
+                self._save_task = loop.create_task(asyncio.to_thread(self.save_state))
+            return
+
         if self._save_task is not None and not self._save_task.done():
             return
 
-        async def _delayed():
+        async def _delayed() -> None:
             await asyncio.sleep(delay)
-            self.save_state()
+            await asyncio.to_thread(self.save_state)
 
         self._save_task = loop.create_task(_delayed())
 
+    def acquire_inflight(self, account_id: str) -> None:
+        if account_id:
+            self._inflight_counts[account_id] = (
+                self._inflight_counts.get(account_id, 0) + 1
+            )
+
+    def release_inflight(self, account_id: str) -> None:
+        if account_id and account_id in self._inflight_counts:
+            rem = self._inflight_counts[account_id] - 1
+            if rem <= 0:
+                self._inflight_counts.pop(account_id, None)
+            else:
+                self._inflight_counts[account_id] = rem
+
+    def get_observed_limits(self) -> dict[str, dict[str, object]]:
+        return {k: dict(v) for k, v in self._observed_limits.items()}
     def get_account_stats(self, account_id: str) -> AccountStats | None:
         """获取指定账号的统计对象。"""
         stats = self._stats.get(account_id)
@@ -623,8 +743,17 @@ class AccountRotator:
                     "quota_used_percent": used_pct,
                     "token_quota_used_percent": tok_pct,
                     "cooldown_remaining": rem_cd,
+                    "cooldown_until": (
+                        datetime.fromtimestamp(m_stats.cooldown_until, tz=UTC).isoformat()
+                        if rem_cd > 0
+                        else None
+                    ),
                     "drip_mode": m_stats.drip_mode,
                     "is_available": rem_cd == 0,
+                    "last_limit_unit": m_stats.last_limit_unit,
+                    "last_limit_value": m_stats.last_limit_value,
+                    "last_limit_metric": m_stats.last_limit_metric,
+                    "last_limit_reason": m_stats.last_limit_reason,
                 }
             result[account.id] = {
                 "name": account.name,
@@ -658,6 +787,7 @@ class AccountRotator:
                     if not stats.session_expired
                     else 0
                 ),
+                "model_cooldowns": model_cooldowns_dict,
                 "today_models": today_models_data,
                 # 保持前端现有组件向下读取容错
                 "model_requests": {
@@ -800,12 +930,14 @@ class AccountRotator:
         idle_minutes = max(0.0, (now - stats.last_used) / 60.0)
 
         # 综合成本分：得分越低越优先选派
+        inflight_penalty = self._inflight_counts.get(account.id, 0) * 25.0
         return (
             (exhaustion_rate * 1000.0)
             + (tier_weight * 150.0)
             + (req_today * 5.0)
             + (stats.auth_errors * 200.0)
             + (m_stats.errors * 20.0)
+            + inflight_penalty
             + drip_penalty
             + stickiness_bonus
             - min(100.0, idle_minutes * 0.5)
@@ -908,18 +1040,38 @@ class AccountRotator:
         model: str | None = None,
         *,
         daily: bool = False,
+        quota_info: QuotaErrorInfo | None = None,
     ) -> None:
         if account_id not in self._stats:
             self._stats[account_id] = AccountStats(account_id=account_id)
-        self._stats[account_id].record_rate_limited(model, daily=daily)
+        self._stats[account_id].record_rate_limited(
+            model, daily=daily, quota_info=quota_info
+        )
+        if quota_info is not None and quota_info.limit is not None:
+            acc = self._store.get_account(account_id)
+            tier_name = getattr(acc, "tier", "Free") if acc is not None else "Free"
+            norm_m = normalize_model_key(model or quota_info.model) or "general"
+            obs_key = f"{tier_name}:{norm_m}:{quota_info.unit}"
+            self._observed_limits[obs_key] = {
+                "tier": tier_name,
+                "model": norm_m,
+                "unit": quota_info.unit,
+                "limit": quota_info.limit,
+                "metric": quota_info.metric,
+                "observed_at": time.time(),
+            }
         logger.warning(
-            "账号 %s 触发 429 限流: model=%s, daily=%s",
+            "账号 %s 触发 429 限流: model=%s, daily=%s, unit=%s, limit=%s, retry_after=%s",
             account_id,
             model or "all",
-            daily,
+            daily or (quota_info is not None and quota_info.is_daily),
+            quota_info.unit if quota_info else "default",
+            quota_info.limit if quota_info and quota_info.limit is not None else "-",
+            f"{quota_info.retry_after_seconds:.2f}s"
+            if quota_info and quota_info.retry_after_seconds is not None
+            else "-",
         )
-        self.save_state()
-
+        self._schedule_debounced_save(0.5)
     def record_error(self, account_id: str, model: str | None = None) -> None:
         if account_id not in self._stats:
             self._stats[account_id] = AccountStats(account_id=account_id)

@@ -149,6 +149,7 @@ def isolate_test_config(monkeypatch, _shared_test_env):
     config_file, data_dir = _shared_test_env
     stats_file = data_dir / "stats.json"
     rotator_file = data_dir / "rotator_state.json"
+    history_file = data_dir / "call_history.jsonl"
     accounts_dir = data_dir / "accounts"
 
     monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(config_file))
@@ -156,8 +157,15 @@ def isolate_test_config(monkeypatch, _shared_test_env):
     monkeypatch.setenv("AISTUDIO_ACCOUNTS_DIR", str(accounts_dir))
     monkeypatch.setenv("AISTUDIO_STATS_FILE", str(stats_file))
     monkeypatch.setenv("AISTUDIO_ROTATOR_STATE_FILE", str(rotator_file))
+    monkeypatch.setenv("AISTUDIO_CALL_HISTORY_FILE", str(history_file))
+    from aistudio_api.application.call_history import call_history_store
+
+    call_history_store.clear(persist=False)
     yield
+    call_history_store.clear(persist=False)
     if stats_file.exists():
         stats_file.unlink()
     if rotator_file.exists():
         rotator_file.unlink()
+    if history_file.exists():
+        history_file.unlink()

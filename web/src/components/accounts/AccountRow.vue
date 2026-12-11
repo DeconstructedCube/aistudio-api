@@ -18,6 +18,7 @@ import {
   Check,
 } from 'lucide-vue-next'
 import { useAccountsStore } from '@/stores/accounts.ts'
+import { formatCooldown } from '@/utils/format.ts'
 
 const props = defineProps<{
   account: AccountWithStats
@@ -64,6 +65,23 @@ const accountTier = computed(() => {
 
 const isEnabled = computed(() => {
   return props.account.enabled !== false
+})
+
+const activeCooldownModels = computed(() => {
+  const cds = props.account.model_cooldowns || {}
+  return Object.entries(cds).filter(([, sec]) => Number(sec) > 0)
+})
+
+const maxCooldownSeconds = computed(() => {
+  if (!activeCooldownModels.value.length) return Number(props.account.cooldown_remaining || 0)
+  return Math.max(...activeCooldownModels.value.map(([, sec]) => Number(sec) || 0))
+})
+
+const cooldownTooltip = computed(() => {
+  if (!activeCooldownModels.value.length) return '该账号部分模型处于 429 冷却中'
+  return activeCooldownModels.value
+    .map(([m, sec]) => `${m.replace(/^models\//, '')}: ${formatCooldown(sec)}`)
+    .join('\n')
 })
 
 async function handleToggleEnabled() {
@@ -283,11 +301,20 @@ async function handleDetectTier() {
           <span>当前激活</span>
         </div>
         <div
-          v-else-if="account.is_available === false"
-          class="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200"
+          v-else-if="account.is_available === false || activeCooldownModels.length > 0"
+          class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full border"
+          :class="
+            account.is_available === false
+              ? 'text-rose-700 bg-rose-50 border-rose-200'
+              : 'text-amber-700 bg-amber-50 border-amber-200'
+          "
+          :title="cooldownTooltip"
         >
           <Clock class="w-3 h-3" />
-          <span>配额耗尽</span>
+          <span v-if="activeCooldownModels.length > 0">
+            429 ({{ activeCooldownModels.length }}模型 · {{ formatCooldown(maxCooldownSeconds) }})
+          </span>
+          <span v-else>配额耗尽</span>
         </div>
         <div
           v-else

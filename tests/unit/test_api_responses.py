@@ -389,7 +389,9 @@ async def test_gemini4_missing_terminal_finish_reason_raises_transport_error(
     session.send_streaming_request = fake_incomplete_stream
     gateway = StreamingGateway(session=session)
     prep = PreparedRequest(url="https://example.test", headers={}, body="[]")
-    with pytest.raises(TransportError, match="terminal finish_reason"):
+    with pytest.raises(
+        TransportError, match=r"without continuation token|terminal finish_reason"
+    ):
         async for _ in gateway.stream_chat(request=prep, model="gemini-4-neon"):
             pass
 

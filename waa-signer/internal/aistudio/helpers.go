@@ -7,26 +7,52 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 	"unicode"
 
 	"github.com/Mag1cFall/AIStudio2API/internal/camoufoxnative"
 )
 
-const publicDiscoveryUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0"
+const (
+	publicDiscoveryUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0"
+	defaultAcceptLanguage    = "en-US,en;q=0.9"
+	firefoxAcceptEncoding    = "gzip, deflate, br, zstd"
+)
 
 var makerSuiteAPIKeyPattern = regexp.MustCompile(`"WIu0Nc":"([^"]+)"`)
+
+var (
+	sessionCertCacheMu sync.Mutex
+	sessionCertCache   = map[string]string{}
+)
+
+func internSessionCerts(raw []byte) string {
+	key := string(raw)
+	sessionCertCacheMu.Lock()
+	defer sessionCertCacheMu.Unlock()
+	if existing, ok := sessionCertCache[key]; ok {
+		return existing
+	}
+	if len(sessionCertCache) > 64 {
+		clear(sessionCertCache)
+	}
+	sessionCertCache[key] = key
+	return key
+}
 
 // RPCResponse 描述认证传输层返回的响应头和实时正文
 type RPCResponse struct {
 	StatusCode int
 	Header     http.Header
 	Body       io.ReadCloser
+	Proof      string
 }
 
 // ProtectedPreparer 为一次请求写入 fresh WAA proof 并发送
@@ -138,6 +164,14 @@ func (e *ProtocolEvidenceError) Error() string {
 		return fmt.Sprintf("协议位置 %s: %s", e.Path, e.Detail)
 	}
 	return fmt.Sprintf("AI Studio %s 协议位置 %s: %s", e.Method, e.Path, e.Detail)
+}
+
+func withMethod(err error, method string) error {
+	var evidence *ProtocolEvidenceError
+	if errors.As(err, &evidence) && evidence.Method == "" {
+		evidence.Method = method
+	}
+	return err
 }
 
 type sparseJSONReader struct {
@@ -253,6 +287,27 @@ func rawInt64(raw json.RawMessage, path string, evidence json.RawMessage) (int64
 		return 0, &ProtocolEvidenceError{Path: path, Detail: "期望整数", Raw: cloneEvidence(raw, evidence)}
 	}
 	return value, nil
+}
+
+func rawBool(raw json.RawMessage, path string, evidence json.RawMessage) (bool, error) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("1")) {
+		return true, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("0")) {
+		return false, nil
+	}
+	var value bool
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false, &ProtocolEvidenceError{Path: path, Detail: "期望布尔值", Raw: cloneEvidence(raw, evidence)}
+	}
+	return value, nil
+}
+
+func rawAt(values []json.RawMessage, index int) json.RawMessage {
+	if index < 0 || index >= len(values) {
+		return nil
+	}
+	return values[index]
 }
 
 func isJSONNull(raw json.RawMessage) bool {

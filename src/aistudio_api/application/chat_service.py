@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from aistudio_api.api.schemas import GeminiGenerateContentRequest, GeminiTool
 
+import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aistudio_api.infrastructure.gateway.model_defaults import (
     is_gemini4_model,
@@ -43,8 +44,66 @@ class NormalizedGeminiRequest:
     top_k: int | None = None
     max_tokens: int | None = None
     generation_config_overrides: dict[str, object] | None = None
+    function_name_map: dict[str, str] = field(default_factory=dict)
 
 
+MAX_PLAYGROUND_FUNCTION_NAME_LEN = 63
+
+
+def encode_playground_function_name(
+    name: str, reverse_map: dict[str, str] | None = None
+) -> str:
+    """Shorten function names > 63 chars deterministically and record reverse mapping."""
+    if len(name) <= MAX_PLAYGROUND_FUNCTION_NAME_LEN:
+        return name
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+    short = f"{name[:50]}_{digest}"
+    if reverse_map is not None:
+        reverse_map[short] = name
+    return short
+
+
+def _resolve_schema_refs(
+    node: object,
+    defs: dict[str, dict[str, object]],
+    seen: frozenset[str] = frozenset(),
+) -> object:
+    """Inline local JSON Schema $ref pointers (#/$defs/... or #/definitions/...)."""
+    if isinstance(node, list):
+        return [_resolve_schema_refs(item, defs, seen) for item in node]
+    if not isinstance(node, dict):
+        return node
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/"):
+        parts = ref[2:].split("/")
+        if len(parts) >= 2 and parts[0] in ("$defs", "definitions"):
+            target_key = parts[-1]
+            if target_key in defs and target_key not in seen:
+                merged = dict(defs[target_key])
+                for k, v in node.items():
+                    if k != "$ref":
+                        merged[k] = v
+                return _resolve_schema_refs(merged, defs, seen | {target_key})
+    out: dict[str, object] = {}
+    for k, v in node.items():
+        if k in ("$defs", "definitions"):
+            continue
+        out[k] = _resolve_schema_refs(v, defs, seen)
+    return out
+
+
+def _preprocess_schema(schema: dict[str, object]) -> dict[str, object]:
+    defs: dict[str, dict[str, object]] = {}
+    for container_key in ("$defs", "definitions"):
+        raw_defs = schema.get(container_key)
+        if isinstance(raw_defs, dict):
+            for k, v in raw_defs.items():
+                if isinstance(v, dict):
+                    defs[str(k)] = v
+    if not defs:
+        return schema
+    resolved = _resolve_schema_refs(schema, defs)
+    return resolved if isinstance(resolved, dict) else schema
 SCHEMA_TYPE_CODES = {
     "string": 1,
     "number": 2,
@@ -175,14 +234,19 @@ def _encode_schema_combiners(
 
     not_schema = schema.get("not") or schema.get("not_")
     if isinstance(not_schema, dict):
-        wire[SchemaIndex.NOT] = encode_schema_to_wire(
-            not_schema, include_required=include_required
-        )
+        if str(not_schema.get("type") or "").strip().lower() == "null":
+            wire[SchemaIndex.NULLABLE] = False
+        else:
+            wire[SchemaIndex.NOT] = encode_schema_to_wire(
+                not_schema, include_required=include_required
+            )
 
 
 def encode_schema_to_wire(
     schema: dict[str, object], *, include_required: bool = True
 ) -> list[object]:
+    if "$defs" in schema or "definitions" in schema:
+        schema = _preprocess_schema(schema)
     type_code, schema_type, is_nullable = _resolve_schema_type_code(schema)
     wire = JspbArray([type_code])
 
@@ -199,13 +263,11 @@ def encode_schema_to_wire(
         wire[SchemaIndex.NULLABLE] = nullable
     elif is_nullable:
         wire[SchemaIndex.NULLABLE] = True
-
     enum_vals = schema.get("enum")
     if not enum_vals and "const" in schema:
         enum_vals = [schema["const"]]
     if isinstance(enum_vals, (list, tuple)) and enum_vals:
         wire[SchemaIndex.ENUM] = [str(x) for x in enum_vals]
-
     items = schema.get("items")
     if schema_type == "array" or items is not None:
         if isinstance(items, dict):
@@ -221,8 +283,19 @@ def encode_schema_to_wire(
         elif items is True:
             wire[SchemaIndex.ITEMS] = [6]
 
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
+    raw_properties = schema.get("properties")
+    properties_dict: dict[str, object] = (
+        dict(raw_properties) if isinstance(raw_properties, dict) else {}
+    )
+    required = schema.get("required")
+    if include_required and isinstance(required, (list, tuple, set)):
+        req_list = [str(x) for x in required]
+        for req_name in req_list:
+            if req_name not in properties_dict:
+                properties_dict[req_name] = {"type": "string"}
+        wire[SchemaIndex.REQUIRED] = req_list
+
+    if properties_dict:
         wire[SchemaIndex.PROPERTIES] = [
             [
                 name,
@@ -231,14 +304,9 @@ def encode_schema_to_wire(
                     include_required=include_required,
                 ),
             ]
-            for name, prop in properties.items()
+            for name, prop in properties_dict.items()
             if isinstance(prop, dict) or prop is True
         ]
-
-    required = schema.get("required")
-    if include_required and isinstance(required, (list, tuple, set)):
-        wire[SchemaIndex.REQUIRED] = [str(x) for x in required]
-
     min_props = schema.get("minProperties", schema.get("min_properties"))
     if isinstance(min_props, int):
         wire[SchemaIndex.MIN_PROPERTIES] = min_props
@@ -286,12 +354,19 @@ def encode_schema_to_wire(
     return wire.compact(max_index=SchemaIndex.PROPERTY_ORDERING)
 
 
-def encode_function_declaration_to_wire(declaration: dict[str, object]) -> list[object]:
+def encode_function_declaration_to_wire(
+    declaration: dict[str, object],
+    *,
+    reverse_name_map: dict[str, str] | None = None,
+) -> list[object]:
     if isinstance(declaration.get("function"), dict):
         declaration = declaration["function"]  # type: ignore[assignment]
     if not declaration.get("name"):
         raise ValueError("functionDeclarations[].name is required")
-    wire = JspbArray([declaration["name"]])
+    fn_name = encode_playground_function_name(
+        str(declaration["name"]), reverse_map=reverse_name_map
+    )
+    wire = JspbArray([fn_name])
     if declaration.get("description") is not None:
         wire[1] = declaration["description"]
 
@@ -308,7 +383,6 @@ def encode_function_declaration_to_wire(declaration: dict[str, object]) -> list[
         wire[2] = parameters
 
     return wire.compact()
-
 
 def _normalize_gemini_modalities(
     value: object, *, drop_unsupported: bool = True
@@ -566,6 +640,17 @@ def _normalize_gemini_thinking_config(
     ).to_wire()
 
 
+_IMAGE_BACKGROUND_MAP: dict[str, int] = {
+    "auto": 1,
+    "transparent": 2,
+    "opaque": 3,
+}
+_IMAGE_TASK_MAP: dict[str, int] = {
+    "upscale": 1,
+    "svg_layering": 2,
+}
+
+
 def _normalize_gemini_image_config(
     value: object, *, drop_unsupported: bool = True
 ) -> dict[str, object]:
@@ -576,12 +661,25 @@ def _normalize_gemini_image_config(
             return {}
         raise ValueError("generationConfig.imageConfig must be an object")
 
-    aspect_ratio = value.get("aspectRatio")
-    image_size = value.get("imageSize")
+    aspect_ratio = value.get("aspectRatio") or value.get("aspect_ratio")
+    image_size = value.get("imageSize") or value.get("image_size")
     if isinstance(aspect_ratio, str) and not aspect_ratio.strip():
         aspect_ratio = None
     if isinstance(image_size, str):
-        image_size = image_size.strip() or None
+        clean_size = image_size.strip()
+        image_size = None if (not clean_size or clean_size.lower() == "auto") else clean_size
+    raw_bg = value.get("background")
+    bg_code = (
+        _IMAGE_BACKGROUND_MAP.get(str(raw_bg).strip().lower())
+        if raw_bg is not None
+        else None
+    )
+    raw_task = value.get("task")
+    task_code = (
+        _IMAGE_TASK_MAP.get(str(raw_task).strip().lower())
+        if raw_task is not None
+        else None
+    )
     person_generation = value.get("personGeneration")
     if person_generation not in (None, "") and not drop_unsupported:
         raise ValueError(
@@ -589,10 +687,17 @@ def _normalize_gemini_image_config(
         )
 
     normalized: dict[str, object] = {}
-    if aspect_ratio is not None or image_size is not None:
-        normalized["output_resolution"] = [aspect_ratio, image_size]
+    if (
+        aspect_ratio is not None
+        or image_size is not None
+        or bg_code is not None
+        or task_code is not None
+    ):
+        img_wire: list[object] = [aspect_ratio, image_size, bg_code, task_code]
+        while len(img_wire) > 2 and img_wire[-1] is None:
+            img_wire.pop()
+        normalized["output_resolution"] = img_wire
     return normalized
-
 
 def _normalize_gemini_tool_config(value: object) -> list[object] | None:
     if value is None:
@@ -767,6 +872,32 @@ def normalize_gemini_request(
         else f"models/{requested_model}"
     )
     contents: list[AistudioContent] = []
+    function_name_map: dict[str, str] = {}
+
+    def _is_youtube_url(uri: str) -> bool:
+        low = uri.strip().lower()
+        return low.startswith(
+            (
+                "https://www.youtube.com/",
+                "https://youtube.com/",
+                "https://youtu.be/",
+                "http://www.youtube.com/",
+                "http://youtube.com/",
+                "http://youtu.be/",
+            )
+        )
+
+    def _parse_video_mode(raw_mode: object) -> int | None:
+        if raw_mode is None:
+            return None
+        if isinstance(raw_mode, int) and not isinstance(raw_mode, bool):
+            return raw_mode if raw_mode in (1, 2) else None
+        s = str(raw_mode).strip().upper()
+        if s in ("1", "STATIC", "VIDEO_MODE_STATIC"):
+            return 1
+        if s in ("2", "AGENTIC", "VIDEO_MODE_AGENTIC"):
+            return 2
+        return None
 
     for content in req.contents:
         raw_role = (content.role or "user").strip().lower()
@@ -796,6 +927,7 @@ def normalize_gemini_request(
                 )
                 continue
             vm_dict: dict[str, object] | None = None
+            video_mode: int | None = None
             if getattr(part, "videoMetadata", None) is not None:
                 vm = part.videoMetadata
                 vm_dict = {
@@ -806,6 +938,10 @@ def normalize_gemini_request(
                     "fps": getattr(vm, "fps", None)
                     or (vm.get("fps") if isinstance(vm, dict) else None),
                 }
+                video_mode = _parse_video_mode(
+                    getattr(vm, "videoMode", None)
+                    or (vm.get("videoMode") if isinstance(vm, dict) else None)
+                )
             if part.inlineData is not None:
                 img_data = (
                     part.inlineData.mimeType,
@@ -816,17 +952,21 @@ def normalize_gemini_request(
                         inline_data=img_data,
                         thought_signature=part.thoughtSignature,
                         video_metadata=vm_dict,
+                        video_mode=video_mode,
                     )
                 )
                 continue
             if part.functionCall is not None:
                 fc = part.functionCall
                 args_payload = fc.args if fc.args is not None else {}
+                fc_name = encode_playground_function_name(
+                    fc.name, reverse_map=function_name_map
+                )
                 parts.append(
                     AistudioPart(
-                        function_call=(fc.name, args_payload, fc.id)
+                        function_call=(fc_name, args_payload, fc.id)
                         if fc.id
-                        else (fc.name, args_payload),
+                        else (fc_name, args_payload),
                         thought_signature=part.thoughtSignature,
                     )
                 )
@@ -834,11 +974,14 @@ def normalize_gemini_request(
             if part.functionResponse is not None:
                 fr = part.functionResponse
                 resp_payload = fr.response if fr.response is not None else {}
+                fr_name = encode_playground_function_name(
+                    fr.name, reverse_map=function_name_map
+                )
                 parts.append(
                     AistudioPart(
-                        function_response=(fr.name, resp_payload, fr.id)
+                        function_response=(fr_name, resp_payload, fr.id)
                         if fr.id
-                        else (fr.name, resp_payload),
+                        else (fr_name, resp_payload),
                         thought_signature=part.thoughtSignature,
                     )
                 )
@@ -876,18 +1019,29 @@ def normalize_gemini_request(
                     )
                 )
                 continue
+            if part.fileData is not None:
+                uri = str(part.fileData.fileUri or "").strip()
+                if _is_youtube_url(uri):
+                    parts.append(
+                        AistudioPart(
+                            external_media_url=uri,
+                            thought_signature=part.thoughtSignature,
+                            video_metadata=vm_dict,
+                            video_mode=video_mode,
+                        )
+                    )
+                    continue
+                raise ValueError("fileData is not supported yet")
             if vm_dict is not None:
                 parts.append(
                     AistudioPart(
                         video_metadata=vm_dict,
+                        video_mode=video_mode,
                         thought_signature=part.thoughtSignature,
                     )
                 )
                 continue
-            if part.fileData is not None:
-                raise ValueError("fileData is not supported yet")
             if part.thoughtSignature:
-                # 独立签名也是模型历史内容，回传时不能随空文本一起丢弃。
                 parts.append(
                     AistudioPart(
                         thought_signature=part.thoughtSignature,
@@ -938,6 +1092,9 @@ def normalize_gemini_request(
         )
     tools = None
     seen_builtin: set[str] = set()
+    has_function_decls = False
+    has_builtin_tools = False
+    has_url_context = False
     if req.tools is not None:
         tools = []
         all_function_declarations: list[list[object]] = []
@@ -949,17 +1106,82 @@ def normalize_gemini_request(
                 for decl in tool.functionDeclarations:
                     if isinstance(decl, dict):
                         all_function_declarations.append(
-                            encode_function_declaration_to_wire(decl)
+                            encode_function_declaration_to_wire(
+                                decl, reverse_name_map=function_name_map
+                            )
                         )
-            builtin_tool_names.extend(
-                _extract_google_search_tool_names(
-                    tool, is_image_model=model_defaults.is_image_model
+            if tool.googleSearch is not None and isinstance(tool.googleSearch, dict):
+                trf = tool.googleSearch.get("timeRangeFilter") or tool.googleSearch.get(
+                    "time_range_filter"
                 )
-            )
+                if isinstance(trf, dict) and (
+                    trf.get("startTime") or trf.get("endTime")
+                ):
+                    search_wire: list[object] = [
+                        None,
+                        None,
+                        None,
+                        [
+                            [trf.get("startTime"), trf.get("endTime")],
+                            [[]],
+                        ],
+                    ]
+                    tools.append(search_wire)
+                    seen_builtin.add("google_search")
+                    has_builtin_tools = True
+                else:
+                    builtin_tool_names.extend(
+                        _extract_google_search_tool_names(
+                            tool, is_image_model=model_defaults.is_image_model
+                        )
+                    )
+            else:
+                builtin_tool_names.extend(
+                    _extract_google_search_tool_names(
+                        tool, is_image_model=model_defaults.is_image_model
+                    )
+                )
             if tool.googleMaps is not None:
                 builtin_tool_names.append("google_maps")
             if tool.urlContext is not None:
                 builtin_tool_names.append("url_context")
+                has_url_context = True
+            if getattr(tool, "computerUse", None) is not None:
+                cu = tool.computerUse or {}
+                env_val = cu.get("environment", 1) if isinstance(cu, dict) else 1
+                env_code = (
+                    1
+                    if str(env_val).upper() in ("1", "ENVIRONMENT_BROWSER", "BROWSER")
+                    else 0
+                )
+                excluded = (
+                    cu.get("excludedPredefinedFunctions")
+                    or cu.get("excluded_predefined_functions")
+                    if isinstance(cu, dict)
+                    else None
+                )
+                cu_wire: list[object] = [env_code]
+                if isinstance(excluded, list) and excluded:
+                    cu_wire.append(list(excluded))
+                tools.append([None, None, None, None, None, cu_wire])
+                has_builtin_tools = True
+            if getattr(tool, "mcpServers", None):
+                mcp_list = tool.mcpServers or []
+                encoded_mcp: list[object] = []
+                for srv in mcp_list:
+                    if isinstance(srv, dict):
+                        encoded_mcp.append(
+                            [
+                                srv.get("name"),
+                                srv.get("streamableHttpTransport")
+                                or srv.get("streamable_http_transport"),
+                            ]
+                        )
+                if encoded_mcp:
+                    tools.append(
+                        [None, None, None, None, None, None, None, None, encoded_mcp]
+                    )
+                    has_builtin_tools = True
             if builtin_tool_names:
                 filtered_builtin = _drop_covered_builtin_tools(
                     builtin_tool_names, seen_builtin
@@ -974,12 +1196,11 @@ def normalize_gemini_request(
                         )
                     )
                     seen_builtin.update(filtered_builtin)
+                    has_builtin_tools = True
         if all_function_declarations:
+            has_function_decls = True
             tools.append([None, all_function_declarations])
 
-    # 仅当客户端未传 tools 时注入 config.yaml 的 default_tools。
-    # 若客户端显式声明了 tools（如自定义函数声明），绝不自动混入 Google Search 等内置工具，
-    # 避免触发 Google MakerSuite "Please enable tool_config.include_server_side_tool_invocations" 400 报错。
     if req.tools is None and model_defaults.default_tools:
         default_tool_names = _filter_default_tools_for_model(
             model_defaults.default_tools,
@@ -998,8 +1219,17 @@ def normalize_gemini_request(
 
     raw_tool_config = getattr(req, "toolConfig", None)
     tool_config = _normalize_gemini_tool_config(raw_tool_config)
+    if (
+        has_function_decls and has_builtin_tools
+    ) or has_url_context:
+        if tool_config is None:
+            tool_config = [None, None, True]
+        elif isinstance(tool_config, list):
+            while len(tool_config) < 3:
+                tool_config.append(None)
+            if tool_config[2] is None:
+                tool_config[2] = True
 
-    # 检查工具调用模式。若为 NONE，显式置空 tools 与 tool_config，确保模型仅输出纯文本且不调用任何工具。
     is_mode_none = False
     if isinstance(raw_tool_config, dict):
         fcc = raw_tool_config.get("functionCallingConfig") or raw_tool_config.get(
@@ -1166,4 +1396,5 @@ def normalize_gemini_request(
         top_k=generation_config.topK if generation_config else None,
         max_tokens=generation_config.maxOutputTokens if generation_config else None,
         generation_config_overrides=generation_config_overrides or None,
+        function_name_map=function_name_map,
     )

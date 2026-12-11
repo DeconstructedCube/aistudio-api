@@ -39,17 +39,29 @@ _LONG_OUTPUT_CAPABILITY_MODEL_RE = re.compile(
 
 
 def _supports_long_output_capability(model: str | None) -> bool:
-    """Return True if model belongs to Gemini 4 series supporting gc[45] long-output flag."""
+    """Return True if model supports long output capability (91 / output_continuation)."""
     if not model:
         return False
-    lowered = model.strip().lower()
-    if _LONG_OUTPUT_CAPABILITY_MODEL_RE.match(lowered):
+    clean = model.strip().removeprefix("models/").lower()
+    try:
+        from .model_discovery import model_discovery
+
+        info = model_discovery.get_cached_model_info(clean)
+        if info:
+            codes = info.get("capabilityCodes")
+            if isinstance(codes, list) and 91 in codes:
+                return True
+            caps = info.get("capabilities")
+            if isinstance(caps, list) and "output_continuation" in caps:
+                return True
+    except Exception:
+        pass
+    if _LONG_OUTPUT_CAPABILITY_MODEL_RE.match(clean):
         return True
     return any(
-        token in lowered
+        token in clean
         for token in ("argon", "carbon", "hydrogen", "neon", "gemini-4")
     )
-
 
 TOOLS_TEMPLATES: dict[str, list[object]] = {
     "code_execution": [[]],
@@ -260,7 +272,10 @@ class AistudioWireCodec:
         if request.evergreen_model_uri:
             self._ensure_len(body, self.EVERGREEN_MODEL_URI_INDEX + 1)
             body[self.EVERGREEN_MODEL_URI_INDEX] = request.evergreen_model_uri
-        if request.request_flag is not None:
+        if _supports_long_output_capability(model):
+            if len(body) > self.REQUEST_FLAG_INDEX:
+                body[self.REQUEST_FLAG_INDEX] = None
+        elif request.request_flag is not None:
             self._ensure_len(body, self.REQUEST_FLAG_INDEX + 1)
             body[self.REQUEST_FLAG_INDEX] = request.request_flag
         if request.session_token is not None:
@@ -270,18 +285,24 @@ class AistudioWireCodec:
         model_defaults = resolve_model_defaults(request.model)
         if model_defaults.disable_safety_settings:
             body[self.SAFETY_INDEX] = None
-        if not model_defaults.is_image_model:
-            if request.tools or request.location is not None:
-                self._ensure_len(body, self.TIMEZONE_INDEX + 1)
-                tz_str = settings.timezone
-                body[self.TIMEZONE_INDEX] = request.location or [
-                    [None, None, tz_str],
-                    None,
-                    1,
-                ]
-            else:
-                while len(body) > self.SNAPSHOT_INDEX + 1 and body[-1] is None:
-                    body.pop()
+        if not model_defaults.is_image_model and (
+            request.tools or request.location is not None
+        ):
+            self._ensure_len(body, self.TIMEZONE_INDEX + 1)
+            tz_str = settings.timezone
+            body[self.TIMEZONE_INDEX] = request.location or [
+                [None, None, tz_str],
+                None,
+                1,
+            ]
+        if request.continuation_token:
+            self._ensure_len(body, TopLevelIndex.CONTINUATION_TOKEN + 1)
+            body[TopLevelIndex.CONTINUATION_TOKEN] = request.continuation_token
+        elif not model_defaults.is_image_model and not (
+            request.tools or request.location is not None
+        ):
+            while len(body) > self.SNAPSHOT_INDEX + 1 and body[-1] is None:
+                body.pop()
         return json.dumps(body, separators=(",", ":"), ensure_ascii=False)
 
     def build_request(
@@ -345,25 +366,36 @@ class AistudioWireCodec:
             if not hasattr(gc, attr):
                 continue
             setattr(gc, attr, value)
-        if not _supports_long_output_capability(model):
+        if _supports_long_output_capability(model):
+            gc._set_slot(GenerationConfigIndex.ARGON_CAPABILITY_FLAG, 1)
+            if max_tokens is not None and max_tokens > 32768:
+                gc.max_tokens = 32768
+        else:
             gc._set_slot(GenerationConfigIndex.ARGON_CAPABILITY_FLAG, None)
         effective_tools: list[list] | None = tools if tools else None
+        include_server_side = False
         if tool_config is not None:
-            is_none_mode = False
-            allowed_names: list[str] | None = None
             if (
                 isinstance(tool_config, list)
-                and len(tool_config) > 1
-                and isinstance(tool_config[1], list)
+                and len(tool_config) > 2
+                and tool_config[2] is True
+            ) or (
+                isinstance(tool_config, dict)
+                and (
+                    tool_config.get("includeServerSideToolInvocations") is True
+                    or tool_config.get("include_server_side_tool_invocations") is True
+                )
             ):
-                if tool_config[1] and tool_config[1][0] == 3:
-                    is_none_mode = True
-                elif (
-                    tool_config[1]
-                    and len(tool_config[1]) > 1
-                    and isinstance(tool_config[1][1], list)
-                ):
-                    allowed_names = [str(x) for x in tool_config[1][1]]
+                include_server_side = True
+            is_none_mode = False
+            allowed_names: list[str] | None = None
+            if isinstance(tool_config, list) and len(tool_config) > 1:
+                tc1 = tool_config[1]
+                if isinstance(tc1, list):
+                    if tc1 and tc1[0] == 3:
+                        is_none_mode = True
+                    elif len(tc1) > 1 and isinstance(tc1[1], list):
+                        allowed_names = [str(x) for x in tc1[1]]
             elif isinstance(tool_config, dict):
                 fcc = tool_config.get("functionCallingConfig") or tool_config.get(
                     "function_calling_config"
@@ -394,6 +426,9 @@ class AistudioWireCodec:
                         filtered_tools.append(t)
                 effective_tools = filtered_tools or None
 
+        location_val: list[object] | None = None
+        if include_server_side:
+            location_val = [[None, None, settings.timezone], None, True]
         return AistudioRequest(
             model=model,
             contents=effective_contents,
@@ -402,6 +437,7 @@ class AistudioWireCodec:
             snapshot=snapshot,
             system_instruction=effective_sys,
             tools=effective_tools,
+            location=location_val,
         )
 
     def _decode_contents(self, raw_contents: object) -> list[AistudioContent]:
@@ -756,7 +792,43 @@ def encode_count_tokens_body(
     *,
     model: str,
     contents: list[AistudioContent],
-) -> str:
+    system_instruction: AistudioContent | None = None,
+    tools: list[list] | None = None,
+    generation_config: AistudioGenerationConfig | None = None,
+) -> tuple[str, bool]:
     norm_model = model if model.startswith("models/") else f"models/{model}"
-    payload = [norm_model, [content.to_wire() for content in contents]]
-    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    has_system = system_instruction is not None and bool(system_instruction.parts)
+    has_tools = bool(tools)
+    has_media = any(
+        p.inline_data
+        or p.file_id
+        or p.video_metadata
+        or p.function_call
+        or p.function_response
+        or p.code_execution_result
+        or p.external_media_url
+        for c in contents
+        for p in c.parts
+    )
+    has_media_res = (
+        generation_config is not None
+        and generation_config.media_resolution is not None
+    )
+    if has_system or has_tools or has_media or has_media_res:
+        generate_sub: list[object] = [
+            norm_model,
+            [content.to_wire() for content in contents],
+            None,
+            generation_config.values if generation_config else None,
+            None,
+            system_instruction.to_wire()
+            if system_instruction is not None and has_system
+            else None,
+            tools if has_tools else None,
+        ]
+        while len(generate_sub) > 2 and generate_sub[-1] is None:
+            generate_sub.pop()
+        payload: list[object] = [norm_model, None, generate_sub]
+        return json.dumps(payload, separators=(",", ":"), ensure_ascii=False), has_system
+    payload_simple: list[object] = [norm_model, [content.to_wire() for content in contents]]
+    return json.dumps(payload_simple, separators=(",", ":"), ensure_ascii=False), False

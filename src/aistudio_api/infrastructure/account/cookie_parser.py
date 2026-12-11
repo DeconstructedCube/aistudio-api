@@ -23,7 +23,7 @@ DEFAULT_EXT_BIN = "CAASAUIwATgEQABQBFgDYgJKUHAAeAGQAQCYAQE="
 DEFAULT_ORIGIN = "https://aistudio.google.com"
 DEFAULT_USER_AGENT = "grpc-web-javascript/0.1"
 DEFAULT_BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0"
 )
 
 BENEFIT_TIER_TO_NAME: dict[int, str] = {
@@ -492,44 +492,46 @@ def parse_cookie_string(
     return {"cookies": cookies}
 
 
+_META_CACHE: dict[Path, tuple[int, int, dict[str, object]]] = {}
+
+
+def _read_meta_dict(auth_file: str | Path | None) -> dict[str, object]:
+    """Read meta.json adjacent to auth_file with (mtime_ns, size) caching."""
+    if not auth_file:
+        return {}
+    try:
+        meta_path = Path(auth_file).parent / "meta.json"
+        st = meta_path.stat()
+        cached = _META_CACHE.get(meta_path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        parsed = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            if len(_META_CACHE) > 512:
+                _META_CACHE.clear()
+            _META_CACHE[meta_path] = (st.st_mtime_ns, st.st_size, parsed)
+            return parsed
+    except Exception:
+        pass
+    return {}
+
+
 def get_auth_user_from_meta(auth_file: str | Path | None) -> str:
     """Read auth_user index from meta.json adjacent to auth_file."""
-    if auth_file:
-        try:
-            meta_path = Path(auth_file).parent / "meta.json"
-            if meta_path.is_file():
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                return str(meta.get("auth_user") or "0")
-        except Exception:
-            pass
-    return "0"
+    meta = _read_meta_dict(auth_file)
+    return str(meta.get("auth_user") or "0") if meta else "0"
 
 
 def get_cookie_id_from_meta(auth_file: str | Path | None) -> str:
     """读取导入代际；旧版元数据缺少 cookie_id 时使用空串。"""
-    if auth_file:
-        try:
-            meta_path = Path(auth_file).parent / "meta.json"
-            if meta_path.is_file():
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                return str(meta.get("cookie_id") or "")
-        except Exception:
-            pass
-    return ""
+    meta = _read_meta_dict(auth_file)
+    return str(meta.get("cookie_id") or "") if meta else ""
 
 
 def get_tier_from_meta(auth_file: str | Path | None) -> str:
     """Read benefit tier from meta.json adjacent to auth_file."""
-    if auth_file:
-        try:
-            meta_path = Path(auth_file).parent / "meta.json"
-            if meta_path.is_file():
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                return normalize_benefit_tier(str(meta.get("tier") or "Free"))
-        except Exception:
-            pass
-    return "Free"
-
+    meta = _read_meta_dict(auth_file)
+    return normalize_benefit_tier(str(meta.get("tier") or "Free")) if meta else "Free"
 
 def load_cookies_from_auth_file(auth_file: str | Path | None) -> dict[str, str]:
     """Read cookies from auth_file into a name-value dictionary."""

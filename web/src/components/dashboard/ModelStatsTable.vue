@@ -2,7 +2,7 @@
 import { ref, computed } from 'vue'
 import type { ModelStatItem } from '@/types/stats.ts'
 import Badge from '@/components/ui/Badge.vue'
-import { formatDate, formatTokenCount } from '@/utils/format.ts'
+import { formatCooldown, formatDate, formatTokenCount, formatUnlockTime } from '@/utils/format.ts'
 import {
   Layers,
   ChevronDown,
@@ -288,8 +288,9 @@ const statList = computed(() => {
                             <span
                               v-else-if="acc.cooldown_remaining > 0"
                               class="px-1.5 py-0.2 rounded text-[10px] bg-rose-50 text-rose-700 font-medium"
+                              :title="`预计 ${formatUnlockTime(acc.cooldown_remaining, acc.cooldown_until)} 解锁${acc.last_limit_reason ? `\n${acc.last_limit_reason}` : ''}`"
                             >
-                              429 ({{ acc.cooldown_remaining }}s)
+                              429 ({{ formatCooldown(acc.cooldown_remaining) }})
                             </span>
                             <span
                               v-else-if="acc.is_available"

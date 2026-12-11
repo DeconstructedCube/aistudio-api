@@ -295,3 +295,112 @@ async def test_local_signer_process_startup_crash_diagnostics_and_termux_env(
     assert "bad system call" in err_text
     # Ensure unsafe post-fork preexec_fn is never passed
     assert "preexec_fn" not in mock_exec.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_local_signer_process_stream_request_and_ipc_transport(tmp_path):
+    """Verify LocalSignerProcess.stream_request and HTTPStreamTransport IPC rpc.send."""
+    import base64
+
+    from aistudio_api.infrastructure.gateway.transport import HTTPStreamTransport
+    fake_bin = tmp_path / "waa-signer"
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    stdout_reader = asyncio.StreamReader()
+    stderr_reader = asyncio.StreamReader()
+    stdout_reader.feed_data(
+        b'{"id":0,"event":"ready","ok":true,"engine":"spidermonkey-159"}\n'
+    )
+
+    class FakeStdin:
+        def write(self, data: bytes) -> None:
+            req = json.loads(data.decode("utf-8"))
+            method = req.get("method")
+            req_id = req.get("id")
+            params = req.get("params") or {}
+            if method == "rpc.send" and params.get("stream"):
+                for ev in (
+                    {
+                        "id": req_id,
+                        "event": "response",
+                        "ok": True,
+                        "status": 200,
+                        "setCookie": ["SIDCC=from_ipc; Path=/; Domain=.google.com"],
+                    },
+                    {
+                        "id": req_id,
+                        "event": "chunk",
+                        "ok": True,
+                        "data": base64.b64encode(b"part1").decode("ascii"),
+                    },
+                    {
+                        "id": req_id,
+                        "event": "chunk",
+                        "ok": True,
+                        "data": base64.b64encode(b"part2").decode("ascii"),
+                    },
+                    {"id": req_id, "event": "done", "ok": True},
+                ):
+                    stdout_reader.feed_data((json.dumps(ev) + "\n").encode("utf-8"))
+            elif method == "rpc.send":
+                resp = {
+                    "id": req_id,
+                    "ok": True,
+                    "status": 200,
+                    "body": base64.b64encode(b'["unary_ok"]').decode("ascii"),
+                }
+                stdout_reader.feed_data((json.dumps(resp) + "\n").encode("utf-8"))
+            elif method == "shutdown":
+                stdout_reader.feed_data(
+                    (json.dumps({"id": req_id, "ok": True}) + "\n").encode("utf-8")
+                )
+                stdout_reader.feed_eof()
+                stderr_reader.feed_eof()
+
+        async def drain(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    fake_subproc = MagicMock()
+    fake_subproc.pid = 62626
+    fake_subproc.returncode = None
+    fake_subproc.stdin = FakeStdin()
+    fake_subproc.stdout = stdout_reader
+    fake_subproc.stderr = stderr_reader
+
+    async def fake_wait() -> int:
+        fake_subproc.returncode = 0
+        return 0
+
+    fake_subproc.wait = fake_wait
+
+    proc = LocalSignerProcess(binary_path=fake_bin)
+    with patch(
+        "asyncio.create_subprocess_exec", new=AsyncMock(return_value=fake_subproc)
+    ):
+        transport = HTTPStreamTransport(ipc_process=proc)
+        cookies = {"SAPISID": "sap1", "SID": "s1"}
+        url = "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent"
+        status, body = await transport.send_request(
+            url=url,
+            headers={},
+            body='["models/gemini-3.7-flash",[],null,"!embedded_proof"]',
+            cookies=cookies,
+        )
+        assert status == 200
+        assert body == b'["unary_ok"]'
+
+        events = []
+        async for tag, payload in transport.send_streaming_request(
+            url=url,
+            headers={},
+            body='["models/gemini-3.7-flash",[],null,"!embedded_proof"]',
+            cookies=cookies,
+        ):
+            events.append((tag, payload))
+        assert events == [("status", 200), ("chunk", b"part1"), ("chunk", b"part2")]
+        assert cookies.get("SIDCC") == "from_ipc"
+        await proc.stop()

@@ -70,7 +70,7 @@ class Candidate:
     finish_reason: int | None = None
     finish_message: str = ""
     safety_ratings: list[dict[str, object]] = field(default_factory=list)
-
+    continuation_token: str = ""
     def __post_init__(self) -> None:
         if self.parts:
             return
@@ -171,7 +171,7 @@ class ModelOutput:
     raw_response: str = ""
     response_id: str = ""
     usage: dict[str, object] = field(default_factory=dict)
-
+    continuation_token: str = ""
     @property
     def text(self) -> str:
         return self.candidates[0].text if self.candidates else ""

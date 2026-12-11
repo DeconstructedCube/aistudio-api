@@ -239,10 +239,11 @@ async def test_decisions_endpoint_and_403_retry(
 
 
 def test_count_tokens_wire_codec_and_parser() -> None:
-    body = encode_count_tokens_body(
+    body, has_sys = encode_count_tokens_body(
         model="gemini-3.8-flash",
         contents=[AistudioContent(role="user", parts=[AistudioPart(text="hello")])],
     )
+    assert has_sys is False
     assert json.loads(body) == [
         "models/gemini-3.8-flash",
         [[[[None, "hello"]], "user"]],

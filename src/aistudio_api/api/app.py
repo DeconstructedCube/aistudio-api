@@ -34,6 +34,7 @@ from aistudio_api.infrastructure.utils.logger import (
 from .dependencies import require_api_key, require_web_auth
 from .routes_accounts import router as accounts_router
 from .routes_gemini import router as gemini_router
+from .routes_live import router as live_router
 from .routes_models import router as models_router
 from .routes_system import (
     protected_router as system_protected_router,
@@ -319,6 +320,12 @@ async def lifespan(_app: FastAPI):
             await client.close()
         except Exception as e:
             logger.debug("关闭客户端异常: %s", e)
+    try:
+        from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
+
+        await model_discovery.close()
+    except Exception:
+        pass
     await stop_signer_daemon()
     runtime_state.client = None
     runtime_state.account_service = None
@@ -334,7 +341,7 @@ app.include_router(
 app.include_router(accounts_router, dependencies=[Depends(require_web_auth)])
 app.include_router(gemini_router, dependencies=[Depends(require_api_key)])
 app.include_router(models_router, dependencies=[Depends(require_api_key)])
-
+app.include_router(live_router)
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
@@ -492,118 +499,68 @@ async def logging_and_dump_middleware(request, call_next):
         )
         req_acc_id = ctx_acc_id or (active_acc.id if active_acc else None)
         req_auth_user = ctx_auth_user or (active_acc.auth_user if active_acc else None)
-        if is_streaming_resp:
-            orig_iterator = response.body_iterator
-            captured_chunks: list[bytes] = []
-            captured_size = 0
-            max_capture_bytes = 512 * 1024
+        orig_iterator = response.body_iterator
+        captured_chunks: list[bytes] = []
+        captured_size = 0
+        total_size = 0
+        max_capture_bytes = 512 * 1024
 
-            async def _tee_stream():
-                nonlocal captured_size
-                stream_err: str | None = None
-                try:
-                    async for chunk in orig_iterator:
-                        raw_chunk = (
-                            chunk
-                            if isinstance(chunk, bytes)
-                            else str(chunk).encode("utf-8")
-                        )
-                        if captured_size < max_capture_bytes:
-                            remaining = max_capture_bytes - captured_size
-                            captured_chunks.append(raw_chunk[:remaining])
-                            captured_size += len(raw_chunk[:remaining])
-                        yield chunk
-                except Exception as stream_exc:
-                    stream_err = str(stream_exc)
-                    raise
-                finally:
-                    total_ms = (time.perf_counter() - start_time) * 1000
-                    resp_text = b"".join(captured_chunks).decode(
-                        "utf-8", errors="replace"
-                    )
-                    s_acc_id, s_auth_user = get_current_request_account()
-                    dump_request_exchange(
-                        req_id=req_id,
-                        method=request.method,
-                        url=str(request.url),
-                        client=client_str,
-                        headers=headers_dict or {},
-                        query_params=query_dict or {},
-                        body_text=body_text,
-                        status_code=response.status_code,
-                        elapsed_ms=total_ms,
-                        response_headers=dict(response.headers),
-                        response_text=resp_text or "(empty stream)",
-                        is_stream=is_event_stream,
-                        model=req_model,
-                        account_id=s_acc_id or req_acc_id,
-                        auth_user=s_auth_user or req_auth_user,
-                        error_detail=stream_err,
-                        emit_console=console_dump,
-                    )
-
-            response.body_iterator = _tee_stream()
-            if not console_dump:
-                logger.info(
-                    "HTTP %s %s -> %d (%.1fms)",
-                    request.method,
-                    log_path,
-                    response.status_code,
-                    elapsed_ms,
-                )
-        else:
-            max_capture_bytes = 512 * 1024
+        async def _tee_stream():
+            nonlocal captured_size, total_size
+            stream_err: str | None = None
             try:
-                # 读取非流式响应体并重构 iterator 以便正常返回给客户端（转储截取上限 512KB）
-                chunks = [chunk async for chunk in response.body_iterator]
-                captured_parts: list[bytes] = []
-                captured_len = 0
-                total_len = 0
-                for c in chunks:
-                    raw_c = c if isinstance(c, bytes) else str(c).encode("utf-8")
-                    total_len += len(raw_c)
-                    if captured_len < max_capture_bytes:
-                        rem = max_capture_bytes - captured_len
-                        captured_parts.append(raw_c[:rem])
-                        captured_len += len(raw_c[:rem])
-                resp_text = b"".join(captured_parts).decode("utf-8", errors="replace")
-                if total_len > max_capture_bytes:
-                    resp_text += f"\n... [truncated dump at {max_capture_bytes} of {total_len} bytes]"
-
-                async def _replay_iterator():
-                    for c in chunks:
-                        yield c
-
-                response.body_iterator = _replay_iterator()
-            except Exception:
-                resp_text = "(failed to read response body)"
-
-            dump_request_exchange(
-                req_id=req_id,
-                method=request.method,
-                url=str(request.url),
-                client=client_str,
-                headers=headers_dict or {},
-                query_params=query_dict or {},
-                body_text=body_text,
-                status_code=response.status_code,
-                elapsed_ms=elapsed_ms,
-                response_headers=dict(response.headers),
-                response_text=resp_text,
-                is_stream=False,
-                model=req_model,
-                account_id=req_acc_id,
-                auth_user=req_auth_user,
-                emit_console=console_dump,
-            )
-            if not console_dump:
-                logger.info(
-                    "HTTP %s %s -> %d (%.1fms)",
-                    request.method,
-                    log_path,
-                    response.status_code,
-                    elapsed_ms,
+                async for chunk in orig_iterator:
+                    raw_chunk = (
+                        chunk
+                        if isinstance(chunk, bytes)
+                        else str(chunk).encode("utf-8")
+                    )
+                    total_size += len(raw_chunk)
+                    if captured_size < max_capture_bytes:
+                        remaining = max_capture_bytes - captured_size
+                        captured_chunks.append(raw_chunk[:remaining])
+                        captured_size += len(raw_chunk[:remaining])
+                    yield chunk
+            except Exception as stream_exc:
+                stream_err = str(stream_exc)
+                raise
+            finally:
+                total_ms = (time.perf_counter() - start_time) * 1000
+                resp_text = b"".join(captured_chunks).decode(
+                    "utf-8", errors="replace"
                 )
+                if total_size > max_capture_bytes:
+                    resp_text += f"\n... [truncated dump at {max_capture_bytes} of {total_size} bytes]"
+                s_acc_id, s_auth_user = get_current_request_account()
+                dump_request_exchange(
+                    req_id=req_id,
+                    method=request.method,
+                    url=str(request.url),
+                    client=client_str,
+                    headers=headers_dict or {},
+                    query_params=query_dict or {},
+                    body_text=body_text,
+                    status_code=response.status_code,
+                    elapsed_ms=total_ms,
+                    response_headers=dict(response.headers),
+                    response_text=resp_text or ("(empty stream)" if is_streaming_resp else ""),
+                    is_stream=is_event_stream,
+                    model=req_model,
+                    account_id=s_acc_id or req_acc_id,
+                    auth_user=s_auth_user or req_auth_user,
+                    error_detail=stream_err,
+                    emit_console=console_dump,
+                )
+
+        response.body_iterator = _tee_stream()
+        if not console_dump:
+            logger.info(
+                "HTTP %s %s -> %d (%.1fms)",
+                request.method,
+                log_path,
+                response.status_code,
+                elapsed_ms,
+            )
     elif not is_static:
         logger.info(
             "HTTP %s %s -> %d (%.1fms)",
@@ -648,6 +605,8 @@ async def spa_navigation_middleware(request: Request, call_next):
         (
             "/api",
             "/v1beta",
+            "/v1",
+            "/ws",
             "/auth",
             "/assets",
             "/static",

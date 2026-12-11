@@ -174,61 +174,86 @@ class IncrementalJSONStreamParser:
             return _repair_truncated_json(chunk_str)
 
     def feed(self, data: str) -> Generator[list[object], None, None]:
-        self.buffer += data
+        if data:
+            if (
+                self.chunk_start is None
+                and self._pos > 0
+                and self._pos >= len(self.buffer)
+            ):
+                self.buffer = data
+                self._pos = 0
+            else:
+                self.buffer += data
 
-        while True:
-            if not self.preamble_skipped:
-                if self.buffer.startswith(XSSI_PREFIX):
-                    self.buffer = self.buffer[len(XSSI_PREFIX) :].lstrip()
-                elif XSSI_PREFIX.startswith(self.buffer):
-                    break
+        if not self.preamble_skipped:
+            if self.buffer.startswith(XSSI_PREFIX):
+                stripped = self.buffer[len(XSSI_PREFIX) :].lstrip()
+                self.buffer = stripped
+                self._pos = 0
+                self.preamble_skipped = True
+            elif XSSI_PREFIX.startswith(self.buffer):
+                return
+            else:
                 self.preamble_skipped = True
 
-            made_progress = False
-            while self._pos < len(self.buffer):
-                ch = self.buffer[self._pos]
+        buf = self.buffer
+        buf_len = len(buf)
+        pos = self._pos
 
+        while pos < buf_len:
+            if self.in_string:
                 if self.escape:
                     self.escape = False
-                    self._pos += 1
+                    pos += 1
                     continue
-
-                if ch == "\\" and self.in_string:
+                next_quote = buf.find('"', pos)
+                next_slash = buf.find("\\", pos)
+                if next_quote == -1 and next_slash == -1:
+                    pos = buf_len
+                    break
+                if next_slash != -1 and (next_quote == -1 or next_slash < next_quote):
                     self.escape = True
-                    self._pos += 1
+                    pos = next_slash + 1
                     continue
+                self.in_string = False
+                pos = next_quote + 1
+                continue
 
-                if ch == '"' and not self.escape:
-                    self.in_string = not self.in_string
-                    self._pos += 1
+            ch = buf[pos]
+            if ch == '"':
+                self.in_string = True
+                pos += 1
+                continue
+            if ch == "[":
+                self.depth += 1
+                if self.depth == 3 and self.chunk_start is None:
+                    self.chunk_start = pos
+            elif ch == "]":
+                self.depth -= 1
+                if self.depth == 2 and self.chunk_start is not None:
+                    chunk_str = buf[self.chunk_start : pos + 1]
+                    parsed = self._parse_chunk(chunk_str)
+                    self.chunk_start = None
+                    pos += 1
+                    if pos >= 65536:
+                        buf = buf[pos:]
+                        buf_len = len(buf)
+                        self.buffer = buf
+                        pos = 0
+                    self._pos = pos
+                    if isinstance(parsed, list):
+                        yield parsed
+                    buf = self.buffer
+                    buf_len = len(buf)
+                    pos = self._pos
                     continue
+            pos += 1
 
-                if self.in_string:
-                    self._pos += 1
-                    continue
-
-                if ch == "[":
-                    self.depth += 1
-                    if self.depth == 3 and self.chunk_start is None:
-                        self.chunk_start = self._pos
-                elif ch == "]":
-                    self.depth -= 1
-                    if self.depth == 2 and self.chunk_start is not None:
-                        chunk_str = self.buffer[self.chunk_start : self._pos + 1]
-                        parsed = self._parse_chunk(chunk_str)
-                        self.buffer = self.buffer[self._pos + 1 :]
-                        self._pos = 0
-                        self.chunk_start = None
-                        made_progress = True
-                        if isinstance(parsed, list):
-                            yield parsed
-                        continue
-
-                self._pos += 1
-
-            if not made_progress:
-                break
-
+        if self.chunk_start is None and pos >= 65536:
+            self.buffer = buf[pos:]
+            self._pos = 0
+        else:
+            self._pos = pos
     def finish(self) -> Generator[list[object], None, None]:
         """流结束：把缓冲区里最后一个不完整的分块修复后交出去，防止丢字/丢finish/丢usage。"""
         fragment = ""

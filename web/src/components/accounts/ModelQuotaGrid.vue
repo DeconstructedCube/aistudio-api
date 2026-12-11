@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountWithStats } from '@/types/accounts.ts'
 import type { ModelDailyDetail } from '@/types/rotation.ts'
-import { formatDate, formatTokenCount } from '@/utils/format.ts'
+import { formatCooldown, formatDate, formatTokenCount, formatUnlockTime } from '@/utils/format.ts'
 import { Flame, RotateCcw, Brain, Database } from 'lucide-vue-next'
 
 const props = defineProps<{
@@ -52,11 +52,11 @@ function getModelDetail(modelKey: string): ModelDailyDetail | null {
                 v-if="account.model_cooldowns && account.model_cooldowns[String(modelKey)]"
                 type="button"
                 class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 cursor-pointer flex items-center gap-0.5"
-                title="点击重置该模型锁定"
+                :title="`点击解除该模型 429 冷却${getModelDetail(String(modelKey))?.cooldown_until ? ` · 解锁于 ${formatUnlockTime(account.model_cooldowns[String(modelKey)], getModelDetail(String(modelKey))?.cooldown_until)}` : ''}${getModelDetail(String(modelKey))?.last_limit_reason ? `\n${getModelDetail(String(modelKey))?.last_limit_reason}` : ''}`"
                 @click="emit('clearModel', String(modelKey))"
               >
                 <RotateCcw class="w-2.5 h-2.5" />
-                <span>429 ({{ account.model_cooldowns[String(modelKey)] }}s)</span>
+                <span>429 冷却 {{ formatCooldown(account.model_cooldowns[String(modelKey)]) }}</span>
               </button>
               <span
                 v-else-if="account.model_drip_mode && account.model_drip_mode[String(modelKey)]"
@@ -121,6 +121,25 @@ function getModelDetail(modelKey: string): ModelDailyDetail | null {
             class="mt-1.5 text-[10px] text-gray-500 font-mono"
           >
             今日调用: <strong>{{ reqCount }}</strong> 次
+          </div>
+
+          <div
+            v-if="getModelDetail(String(modelKey))?.cooldown_remaining && getModelDetail(String(modelKey))!.cooldown_remaining > 0"
+            class="mt-2 px-2 py-1 rounded-lg bg-rose-50/70 border border-rose-200/70 text-[10px] text-rose-700 space-y-0.5"
+          >
+            <div class="flex items-center justify-between font-mono font-medium">
+              <span>预计 {{ formatUnlockTime(getModelDetail(String(modelKey))!.cooldown_remaining, getModelDetail(String(modelKey))!.cooldown_until) }} 解锁</span>
+              <span v-if="getModelDetail(String(modelKey))!.last_limit_unit">
+                {{ getModelDetail(String(modelKey))!.last_limit_unit }}<template v-if="getModelDetail(String(modelKey))!.last_limit_value !== null && getModelDetail(String(modelKey))!.last_limit_value !== undefined">({{ getModelDetail(String(modelKey))!.last_limit_value }})</template>
+              </span>
+            </div>
+            <p
+              v-if="getModelDetail(String(modelKey))!.last_limit_reason"
+              class="text-[10px] text-rose-600/90 truncate font-sans"
+              :title="getModelDetail(String(modelKey))!.last_limit_reason"
+            >
+              {{ getModelDetail(String(modelKey))!.last_limit_reason }}
+            </p>
           </div>
         </div>
 

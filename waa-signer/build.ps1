@@ -31,7 +31,7 @@ try {
 $ScriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { (Get-Location).Path }
 Set-Location $ScriptDir
 
-$SM_VERSION = "v152.0.4-aistudio2api.1"
+$SM_VERSION = "v159.0-aistudio2api.4"
 $ZIG_VERSION = "0.17.1"
 $ARCH = "windows-amd64"
 $Tarball = "spidermonkey-$SM_VERSION-$ARCH.tar.gz"

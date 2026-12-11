@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
 	"github.com/Mag1cFall/AIStudio2API/internal/aistudio"
 	"github.com/Mag1cFall/AIStudio2API/internal/camoufoxnative"
 )
@@ -60,10 +60,29 @@ func (worker *fakePoolWorker) ProtocolHeaders(context.Context, string) (http.Hea
 	return http.Header{"X-Offline-Protocol": {"fixture"}}, nil
 }
 
-func (worker *fakePoolWorker) SendProtected(context.Context, aistudio.ProtectedRequest) (*aistudio.RPCResponse, error) {
-	return &aistudio.RPCResponse{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("offline-stream"))}, nil
+func (worker *fakePoolWorker) Prepare(_ context.Context, req aistudio.ProtectedRequest) (aistudio.PreparedProtectedRequest, error) {
+	body := req.Body
+	proof := req.Proof
+	if proof == "" && req.ProofField > 0 {
+		proof = "offline-proof"
+		body = []byte(strings.Replace(string(req.Body), "null", `"offline-proof"`, 1))
+	}
+	return aistudio.PreparedProtectedRequest{
+		Body:       body,
+		Headers:    http.Header{"X-Offline-Protocol": {"fixture"}},
+		Proof:      proof,
+		PagePrompt: req.PagePrompt,
+	}, nil
 }
 
+func (worker *fakePoolWorker) SendProtected(context.Context, aistudio.ProtectedRequest) (*aistudio.RPCResponse, error) {
+	return &aistudio.RPCResponse{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": {"application/json+protobuf"}, "Set-Cookie": {"SIDCC=next-cc; Path=/; Domain=.google.com"}},
+		Body:       io.NopCloser(strings.NewReader("offline-stream")),
+		Proof:      "offline-proof",
+	}, nil
+}
 func (worker *fakePoolWorker) setStorage(state aistudio.StorageState) {
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
@@ -587,7 +606,7 @@ func TestServeIPCHealthMintLargePayloadAndEOFShutdown(t *testing.T) {
 	}
 
 	ready := readResp()
-	if !ready.OK || ready.Event != "ready" || ready.Engine != "spidermonkey-152" {
+	if !ready.OK || ready.Event != "ready" || ready.Engine != "spidermonkey-159" {
 		t.Fatalf("unexpected ready banner: %+v", ready)
 	}
 
@@ -621,6 +640,64 @@ func TestServeIPCHealthMintLargePayloadAndEOFShutdown(t *testing.T) {
 	}
 	if mintResp.Headers["X-AIStudio-G1-Tier"] != "TIER1" {
 		t.Fatalf("missing tier header: %+v", mintResp.Headers)
+	}
+
+	// Test unary rpc.send
+	writeReq(map[string]any{
+		"id":     10,
+		"method": "rpc.send",
+		"params": map[string]any{
+			"cookies":    offlineCookies,
+			"authUser":   0,
+			"g1Tier":     "TIER1",
+			"model":      "models/gemini-3.7-flash",
+			"url":        generateContentURL,
+			"body":       `["models/gemini-3.7-flash",[],null,null]`,
+			"proofField": 4,
+			"prompt":     "hello",
+			"stream":     false,
+		},
+	})
+	unaryResp := readResp()
+	if unaryResp.ID != 10 || !unaryResp.OK || unaryResp.Status != 200 || unaryResp.Proof != "offline-proof" {
+		t.Fatalf("unexpected unary rpc.send response: %+v", unaryResp)
+	}
+	decodedUnary, err := base64.StdEncoding.DecodeString(unaryResp.Body)
+	if err != nil || string(decodedUnary) != "offline-stream" {
+		t.Fatalf("unexpected unary body %q (err=%v)", string(decodedUnary), err)
+	}
+
+	// Test streaming rpc.send
+	writeReq(map[string]any{
+		"id":     11,
+		"method": "rpc.send",
+		"params": map[string]any{
+			"cookies":    offlineCookies,
+			"authUser":   0,
+			"g1Tier":     "TIER1",
+			"model":      "models/gemini-3.7-flash",
+			"url":        generateContentURL,
+			"body":       `["models/gemini-3.7-flash",[],null,null]`,
+			"proofField": 4,
+			"prompt":     "hello",
+			"stream":     true,
+		},
+	})
+	headResp := readResp()
+	if headResp.ID != 11 || headResp.Event != "response" || !headResp.OK || headResp.Status != 200 {
+		t.Fatalf("unexpected stream response event: %+v", headResp)
+	}
+	chunkResp := readResp()
+	if chunkResp.ID != 11 || chunkResp.Event != "chunk" || !chunkResp.OK {
+		t.Fatalf("unexpected stream chunk event: %+v", chunkResp)
+	}
+	decodedChunk, err := base64.StdEncoding.DecodeString(chunkResp.Data)
+	if err != nil || string(decodedChunk) != "offline-stream" {
+		t.Fatalf("unexpected stream chunk %q (err=%v)", string(decodedChunk), err)
+	}
+	doneResp := readResp()
+	if doneResp.ID != 11 || doneResp.Event != "done" || !doneResp.OK {
+		t.Fatalf("unexpected stream done event: %+v", doneResp)
 	}
 
 	writeReq(map[string]any{"id": 2, "method": "health"})

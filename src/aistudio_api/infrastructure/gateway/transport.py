@@ -6,7 +6,10 @@ using connection pooling and chunk streaming.
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import json
+import os
 import socket
 import struct
 import time
@@ -29,6 +32,10 @@ from aistudio_api.infrastructure.gateway.headers import (
     merge_header_case_insensitive,
 )
 from aistudio_api.infrastructure.utils.logger import get_logger
+from aistudio_api.infrastructure.waa.daemon import (
+    LocalSignerProcess,
+    get_signer_process,
+)
 
 logger = get_logger("transport")
 
@@ -227,6 +234,67 @@ def _sync_response_cookies(
         logger.debug("持久化 Set-Cookie 失败: %s", e)
 
 
+def _sync_raw_set_cookies(
+    set_cookies: list[str] | tuple[str, ...],
+    auth_file: str | None = None,
+    cookies: dict[str, str] | None = None,
+    expected_cookie_id: str | None = None,
+) -> None:
+    """将 IPC 返回的 Set-Cookie 列表合并回内存与 AccountStore。"""
+    if not set_cookies:
+        return
+    target_map = (
+        cookies if cookies is not None else (_get_auth_cookies(auth_file) or {})
+    )
+    if not target_map:
+        return
+    updated = apply_set_cookies(target_map, set_cookies)
+    if not updated:
+        return
+    logger.debug("捕获 IPC Set-Cookie 更新: %s", updated)
+    try:
+        from aistudio_api.infrastructure.account.account_store import AccountStore
+
+        AccountStore().update_account_cookies(
+            auth_file=auth_file,
+            new_cookies=target_map,
+            expected_cookie_id=expected_cookie_id,
+        )
+    except Exception as e:
+        logger.debug("持久化 IPC Set-Cookie 失败: %s", e)
+
+
+def _extract_proof_from_body(url: str, body: str) -> str:
+    """Extract pre-minted WAA proof from top-level JSPB array when already embedded."""
+    if not body or not body.lstrip().startswith("["):
+        return ""
+    proof_idx: int | None = None
+    if url.endswith("/GenerateContent"):
+        proof_idx = 3
+    elif url.endswith(("/CreateDecision", "/GenerateImage")):
+        proof_idx = 2
+    elif url.endswith(
+        (
+            "/CreateInteraction",
+            "/CreateInteractionStream",
+            "/GetInteractionStream",
+            "/CancelInteraction",
+        )
+    ):
+        proof_idx = 1
+    if proof_idx is None:
+        return ""
+    try:
+        arr = json.loads(body)
+        if isinstance(arr, list) and len(arr) > proof_idx:
+            val = arr[proof_idx]
+            if isinstance(val, str) and val.startswith("!"):
+                return val
+    except Exception:
+        pass
+    return ""
+
+
 async def _ensure_authorization_header(
     headers: dict[str, str],
     auth_user: str = "0",
@@ -279,13 +347,42 @@ async def _ensure_authorization_header(
 class HTTPStreamTransport:
     """Direct HTTP streaming and non-streaming transport layer."""
 
-    def __init__(self, proxy_url: str | None = None, timeout: float = 900.0) -> None:
+    def __init__(
+        self,
+        proxy_url: str | None = None,
+        timeout: float = 900.0,
+        *,
+        ipc_process: LocalSignerProcess | None = None,
+        use_ipc: bool = True,
+    ) -> None:
         self.proxy_url = proxy_url or settings.proxy_url
         self.timeout = timeout
+        self._ipc_process = ipc_process
+        self._use_ipc = use_ipc and not bool(
+            os.getenv("AISTUDIO_DISABLE_IPC_TRANSPORT")
+        )
         self._client: httpx.AsyncClient | None = None
         self._inflight: dict[int, int] = {}
         self._stale_clients: dict[int, httpx.AsyncClient] = {}
 
+    def _resolve_ipc_process(
+        self, url: str, request_cookies: dict[str, str]
+    ) -> LocalSignerProcess | None:
+        if (
+            not self._use_ipc
+            or self._client is not None
+            or not url.startswith(
+                "https://alkalimakersuite-pa.clients6.google.com/$rpc/"
+            )
+        ):
+            return None
+        min_cookies = filter_minimal_cookies(request_cookies)
+        if not min_cookies:
+            return None
+        if self._ipc_process is not None:
+            return self._ipc_process
+        proc = get_signer_process()
+        return proc if proc.is_running else None
     async def close(self) -> None:
         client = self._client
         self._client = None
@@ -386,6 +483,46 @@ class HTTPStreamTransport:
             auth_file=auth_file,
             cookies=request_cookies,
         )
+        ipc_proc = self._resolve_ipc_process(url, request_cookies)
+        if ipc_proc is not None:
+            min_cookies = filter_minimal_cookies(request_cookies)
+            cookie_header = "; ".join(f"{k}={v}" for k, v in min_cookies.items() if v)
+            effective_tier = tier if tier is not None else _get_active_account_tier()
+            g1_tier = get_tier_header_value(effective_tier) or ""
+            embedded_proof = _extract_proof_from_body(url, body)
+            ipc_params: dict[str, object] = {
+                "cookies": cookie_header,
+                "authUser": int(auth_user) if str(auth_user).isdigit() else 0,
+                "g1Tier": g1_tier,
+                "url": url,
+                "headers": clean_headers,
+                "body": body,
+                "proofField": 0,
+                "proof": embedded_proof,
+                "stream": False,
+                "timeoutMs": int(self.timeout * 1000),
+            }
+            if self.proxy_url:
+                ipc_params["proxy"] = self.proxy_url
+            data = await ipc_proc.request(
+                "rpc.send", ipc_params, timeout=self.timeout + 5.0
+            )
+            if not data.get("ok"):
+                err_msg = str(data.get("error") or "IPC rpc.send failed")
+                raise TransportError(f"HTTP request failed: {err_msg}")
+            raw_sc = data.get("setCookie")
+            if isinstance(raw_sc, list):
+                _sync_raw_set_cookies(
+                    [str(x) for x in raw_sc if x],
+                    auth_file=auth_file,
+                    cookies=request_cookies,
+                    expected_cookie_id=cookie_id,
+                )
+            status_code = int(str(data.get("status") or 200))
+            b64_body = str(data.get("body") or "")
+            raw_bytes = base64.b64decode(b64_body) if b64_body else b""
+            return status_code, raw_bytes
+
         logger.debug(
             "发送请求: url=%s, body_len=%d, u/%s",
             url,
@@ -468,6 +605,59 @@ class HTTPStreamTransport:
             auth_file=auth_file,
             cookies=request_cookies,
         )
+        ipc_proc = self._resolve_ipc_process(url, request_cookies)
+        if ipc_proc is not None:
+            min_cookies = filter_minimal_cookies(request_cookies)
+            cookie_header = "; ".join(f"{k}={v}" for k, v in min_cookies.items() if v)
+            effective_tier = tier if tier is not None else _get_active_account_tier()
+            g1_tier = get_tier_header_value(effective_tier) or ""
+            embedded_proof = _extract_proof_from_body(url, body)
+            ipc_params = {
+                "cookies": cookie_header,
+                "authUser": int(auth_user) if str(auth_user).isdigit() else 0,
+                "g1Tier": g1_tier,
+                "url": url,
+                "headers": clean_headers,
+                "body": body,
+                "proofField": 0,
+                "proof": embedded_proof,
+                "stream": True,
+                "timeoutMs": int(self.timeout * 1000),
+            }
+            if self.proxy_url:
+                ipc_params["proxy"] = self.proxy_url
+            try:
+                async for ev in ipc_proc.stream_request(
+                    "rpc.send", ipc_params, timeout=self.timeout + 5.0
+                ):
+                    ev_type = str(ev.get("event") or "")
+                    if ev_type == "response":
+                        raw_sc = ev.get("setCookie")
+                        if isinstance(raw_sc, list):
+                            _sync_raw_set_cookies(
+                                [str(x) for x in raw_sc if x],
+                                auth_file=auth_file,
+                                cookies=request_cookies,
+                                expected_cookie_id=cookie_id,
+                            )
+                        yield ("status", int(str(ev.get("status") or 200)))
+                    elif ev_type == "chunk":
+                        b64_chunk = str(ev.get("data") or "")
+                        if b64_chunk:
+                            yield ("chunk", base64.b64decode(b64_chunk))
+                    elif ev_type == "error" or not ev.get("ok", True):
+                        err_msg = str(ev.get("error") or "IPC stream failed")
+                        yield ("error", err_msg)
+                        return
+                    elif ev_type == "done":
+                        return
+            except Exception as exc:
+                err_detail = (
+                    f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                )
+                yield ("error", err_detail)
+            return
+
         logger.debug("建立流式请求: url=%s, u/%s", url, auth_user)
 
         client = await self._get_client()
