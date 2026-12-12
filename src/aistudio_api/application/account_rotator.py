@@ -81,6 +81,7 @@ class AccountModelDailyStats:
     last_limit_metric: str = ""
     last_limit_value: int | None = None
     last_limit_unit: str = ""
+    last_limit_dimension: str = ""
     last_limit_reason: str = ""
     last_limit_retry_after: float | None = None
 
@@ -118,6 +119,7 @@ class AccountModelDailyStats:
             if data.get("last_limit_value") is not None
             else None,
             last_limit_unit=str(data.get("last_limit_unit") or ""),
+            last_limit_dimension=str(data.get("last_limit_dimension") or ""),
             last_limit_reason=str(data.get("last_limit_reason") or ""),
             last_limit_retry_after=_as_float(data["last_limit_retry_after"])
             if data.get("last_limit_retry_after") is not None
@@ -195,6 +197,7 @@ class AccountStats:
                         last_limit_metric=m_stats.last_limit_metric,
                         last_limit_value=m_stats.last_limit_value,
                         last_limit_unit=m_stats.last_limit_unit,
+                        last_limit_dimension=m_stats.last_limit_dimension,
                         last_limit_reason=m_stats.last_limit_reason,
                         last_limit_retry_after=m_stats.last_limit_retry_after,
                     )
@@ -344,6 +347,8 @@ class AccountStats:
                 m_stats.last_limit_value = quota_info.limit
             if quota_info.unit:
                 m_stats.last_limit_unit = quota_info.unit
+            if quota_info.dimension and quota_info.dimension != "unknown":
+                m_stats.last_limit_dimension = quota_info.dimension
             reason_text = (quota_info.description or quota_info.raw_message or "").strip()
             if reason_text:
                 m_stats.last_limit_reason = reason_text[:240]
@@ -751,10 +756,16 @@ class AccountRotator:
                     "drip_mode": m_stats.drip_mode,
                     "is_available": rem_cd == 0,
                     "last_limit_unit": m_stats.last_limit_unit,
+                    "last_limit_dimension": m_stats.last_limit_dimension,
                     "last_limit_value": m_stats.last_limit_value,
                     "last_limit_metric": m_stats.last_limit_metric,
                     "last_limit_reason": m_stats.last_limit_reason,
                 }
+            active_dims = [
+                m.last_limit_dimension
+                for m in stats.daily_models.values()
+                if m.cooldown_until > time.time() and m.last_limit_dimension
+            ]
             result[account.id] = {
                 "name": account.name,
                 "email": account.email,
@@ -787,6 +798,7 @@ class AccountRotator:
                     if not stats.session_expired
                     else 0
                 ),
+                "last_limit_dimension": active_dims[0] if active_dims else "",
                 "model_cooldowns": model_cooldowns_dict,
                 "today_models": today_models_data,
                 # 保持前端现有组件向下读取容错

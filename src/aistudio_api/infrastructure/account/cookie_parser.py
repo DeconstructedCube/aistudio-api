@@ -495,12 +495,26 @@ def parse_cookie_string(
 _META_CACHE: dict[Path, tuple[int, int, dict[str, object]]] = {}
 
 
+def invalidate_meta_cache(auth_file: str | Path | None = None) -> None:
+    """Clear meta cache globally or for a specific auth_file / meta.json path."""
+    if auth_file is None:
+        _META_CACHE.clear()
+    else:
+        try:
+            p = Path(auth_file).resolve()
+            meta_path = p if p.name == "meta.json" else (p.parent / "meta.json")
+            _META_CACHE.pop(meta_path, None)
+        except Exception:
+            _META_CACHE.clear()
+
+
 def _read_meta_dict(auth_file: str | Path | None) -> dict[str, object]:
     """Read meta.json adjacent to auth_file with (mtime_ns, size) caching."""
     if not auth_file:
         return {}
     try:
-        meta_path = Path(auth_file).parent / "meta.json"
+        p = Path(auth_file)
+        meta_path = p if p.name == "meta.json" else (p.parent / "meta.json")
         st = meta_path.stat()
         cached = _META_CACHE.get(meta_path)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:

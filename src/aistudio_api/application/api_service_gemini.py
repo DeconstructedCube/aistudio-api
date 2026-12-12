@@ -151,6 +151,7 @@ def _record_call_history(
     cooldown_seconds: int | None = None,
     limit_unit: str = "",
     limit_value: int | None = None,
+    dimension: str = "",
 ) -> None:
     acc, acc_id = _request_account(request_ctx)
     acc_name = ""
@@ -182,6 +183,7 @@ def _record_call_history(
         cooldown_seconds=cooldown_seconds,
         limit_unit=limit_unit,
         limit_value=limit_value,
+        dimension=dimension,
     )
 
 
@@ -909,10 +911,12 @@ async def handle_attempt_exception(
             else None,
             limit_unit=quota_info.unit,
             limit_value=quota_info.limit,
+            dimension=quota_info.dimension,
         )
         logger.warning(
-            "账号触发 429 限流: model=%s, daily=%s, unit=%s, limit=%s, retry_after=%s, cooldown=%ds, metric=%s, detail=%s",
+            "账号触发 429 限流: model=%s, dimension=%s, daily=%s, unit=%s, limit=%s, retry_after=%s, cooldown=%ds, metric=%s, detail=%s",
             target_model,
+            quota_info.dimension,
             is_daily_msg,
             quota_info.unit,
             quota_info.limit if quota_info.limit is not None else "-",

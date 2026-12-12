@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import time
 from dataclasses import dataclass
 
 
@@ -46,6 +47,7 @@ class QuotaErrorInfo:
     description: str = ""
     retry_after_seconds: float | None = None
     unit: str = "unknown"  # "minute" | "day" | "zero" | "unknown"
+    dimension: str = "unknown"  # "token" | "request" | "unknown"
     is_daily: bool = False
     is_global: bool = False
     raw_message: str = ""
@@ -144,8 +146,23 @@ def _parse_natural_duration_seconds(text: str) -> tuple[float | None, bool]:
     return None, False
 
 
+def _get_jspb_field(data: object, field_no: int) -> object:
+    """Helper to access 1-based Protobuf field from JSPB list or dict representation."""
+    if isinstance(data, dict):
+        return data.get(field_no) or data.get(str(field_no))
+    if isinstance(data, list):
+        idx = field_no - 1
+        if 0 <= idx < len(data):
+            val = data[idx]
+            if val is not None:
+                return val
+        if data and isinstance(data[-1], dict):
+            return data[-1].get(field_no) or data[-1].get(str(field_no))
+    return None
+
+
 def _extract_grpc_details(raw_response: str) -> tuple[float | None, dict[str, str]]:
-    """Extract RetryInfo seconds and ErrorInfo/QuotaFailure metadata from JSPB/JSON details."""
+    """Extract RetryInfo seconds and ErrorInfo/QuotaFailure/GeminiApiErrorDetails metadata from JSPB/JSON details."""
     retry_secs: float | None = None
     metadata: dict[str, str] = {}
     if not raw_response:
@@ -200,6 +217,55 @@ def _extract_grpc_details(raw_response: str) -> tuple[float | None, dict[str, st
                                 metadata.setdefault("subject", viol[0])
                             if isinstance(viol[1], str) and viol[1]:
                                 metadata.setdefault("description", viol[1])
+                elif "GeminiApiErrorDetails" in type_url:
+                    payload = (
+                        obj[1]
+                        if len(obj) == 2 and isinstance(obj[1], (list, dict))
+                        else obj
+                    )
+                    # Field 29 (violations container / KCb)
+                    field_29 = _get_jspb_field(payload, 29)
+                    if field_29 is not None:
+                        violations = _get_jspb_field(field_29, 1) or field_29
+                        if isinstance(violations, list):
+                            for viol in violations:
+                                subj = _get_jspb_field(viol, 1)
+                                desc = _get_jspb_field(viol, 2)
+                                q_metric = _get_jspb_field(viol, 4)
+                                q_period = _get_jspb_field(viol, 5)
+                                if isinstance(q_metric, str) and q_metric:
+                                    metadata.setdefault("quota_metric", q_metric)
+                                if isinstance(q_period, str) and q_period:
+                                    metadata.setdefault("quota_period", q_period)
+                                if isinstance(subj, str) and subj:
+                                    metadata.setdefault("subject", subj)
+                                if isinstance(desc, str) and desc:
+                                    metadata.setdefault("description", desc)
+                    # Field 33 (Timestamp [seconds, nanos] or float)
+                    field_33 = _get_jspb_field(payload, 33)
+                    if isinstance(field_33, list) and field_33:
+                        sec = field_33[0]
+                        nanos = field_33[1] if len(field_33) > 1 else 0
+                        if isinstance(sec, (int, float)) and not isinstance(sec, bool):
+                            ts = float(sec) + (
+                                float(nanos) / 1e9
+                                if isinstance(nanos, (int, float))
+                                else 0.0
+                            )
+                            if ts > 1e9:
+                                retry_secs = max(0.0, ts - time.time())
+                                metadata["reset_timestamp"] = str(ts)
+                            elif ts > 0:
+                                retry_secs = ts
+                    elif isinstance(field_33, (int, float)) and not isinstance(
+                        field_33, bool
+                    ):
+                        ts = float(field_33)
+                        if ts > 1e9:
+                            retry_secs = max(0.0, ts - time.time())
+                            metadata["reset_timestamp"] = str(ts)
+                        elif ts > 0:
+                            retry_secs = ts
             for item in obj:
                 _walk(item)
         elif isinstance(obj, dict):
@@ -270,10 +336,21 @@ def parse_quota_error_info(
             retry_after_seconds = float(raw_hdr)
 
     quota_unit_meta = meta.get("quota_unit", "")
-    haystack = " ".join((metric, description, quota_unit_meta, raw_msg)).casefold()
+    quota_period_meta = meta.get("quota_period", "")
+    haystack = " ".join(
+        (metric, description, quota_unit_meta, quota_period_meta, raw_msg)
+    ).casefold()
+
+    # Dimension classification: "token" | "request" | "unknown"
+    dimension = "unknown"
+    if "token" in metric.casefold() or "tokens" in haystack or "token" in description.casefold():
+        dimension = "token"
+    elif "request" in metric.casefold() or "requests" in haystack or "request" in description.casefold():
+        dimension = "request"
 
     is_daily = (
-        any(
+        "perday" in quota_period_meta.casefold()
+        or any(
             marker in haystack
             for marker in (
                 "daily",
@@ -293,7 +370,8 @@ def parse_quota_error_info(
         or (retry_after_seconds is not None and retry_after_seconds >= 3600.0)
     )
     is_minute = (
-        any(
+        "perminute" in quota_period_meta.casefold()
+        or any(
             marker in haystack
             for marker in (
                 "per minute",
@@ -305,8 +383,8 @@ def parse_quota_error_info(
                 "tokens per minute",
             )
         )
-        and not is_daily
-    )
+    ) and not is_daily
+
     is_global = (
         "_global" in metric.casefold() or "perprojectperuser" in metric.casefold()
     ) and ("per_model" not in metric.casefold() and "permodel" not in metric.casefold())
@@ -329,6 +407,7 @@ def parse_quota_error_info(
         description=description,
         retry_after_seconds=retry_after_seconds,
         unit=unit,
+        dimension=dimension,
         is_daily=is_daily,
         is_global=is_global,
         raw_message=raw_msg,

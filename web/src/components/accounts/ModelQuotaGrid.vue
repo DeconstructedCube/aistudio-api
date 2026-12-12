@@ -16,6 +16,17 @@ function getModelDetail(modelKey: string): ModelDailyDetail | null {
   const today = props.account.today_models || {}
   return today[modelKey] || null
 }
+
+function modelCooldownLabel(modelKey: string, sec: number): string {
+  const detail = getModelDetail(modelKey)
+  let tag = ''
+  if (detail?.last_limit_dimension === 'token') {
+    tag = detail.last_limit_unit === 'day' ? 'TPD ' : 'TPM '
+  } else if (detail?.last_limit_dimension === 'request') {
+    tag = detail.last_limit_unit === 'day' ? 'RPD ' : 'RPM '
+  }
+  return `429 ${tag}${formatCooldown(sec)}`
+}
 </script>
 
 <template>
@@ -56,7 +67,7 @@ function getModelDetail(modelKey: string): ModelDailyDetail | null {
                 @click="emit('clearModel', String(modelKey))"
               >
                 <RotateCcw class="w-2.5 h-2.5" />
-                <span>429 冷却 {{ formatCooldown(account.model_cooldowns[String(modelKey)]) }}</span>
+                <span>{{ modelCooldownLabel(String(modelKey), account.model_cooldowns[String(modelKey)]) }}</span>
               </button>
               <span
                 v-else-if="account.model_drip_mode && account.model_drip_mode[String(modelKey)]"

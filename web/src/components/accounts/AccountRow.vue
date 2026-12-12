@@ -79,8 +79,19 @@ const maxCooldownSeconds = computed(() => {
 
 const cooldownTooltip = computed(() => {
   if (!activeCooldownModels.value.length) return '该账号部分模型处于 429 冷却中'
+  const today = props.account.today_models || {}
   return activeCooldownModels.value
-    .map(([m, sec]) => `${m.replace(/^models\//, '')}: ${formatCooldown(sec)}`)
+    .map(([m, sec]) => {
+      const clean = m.replace(/^models\//, '')
+      const detail = today[m]
+      const dim = detail?.last_limit_dimension === 'token'
+        ? (detail.last_limit_unit === 'day' ? 'TPD' : 'TPM')
+        : detail?.last_limit_dimension === 'request'
+          ? (detail.last_limit_unit === 'day' ? 'RPD' : 'RPM')
+          : ''
+      const tag = dim ? ` [${dim}]` : ''
+      return `${clean}: ${formatCooldown(sec)}${tag}`
+    })
     .join('\n')
 })
 

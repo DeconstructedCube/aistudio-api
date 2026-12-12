@@ -53,6 +53,7 @@ def test_parse_429_minute_quota_error_exact_user_example() -> None:
     assert info.unit == "minute"
     assert info.is_daily is False
     assert info.is_global is False
+    assert info.dimension == "request"
     assert info.retry_after_seconds == pytest.approx(14.380591984)
 
     exc = classify_error(429, f"[,[8,{json.dumps(msg)}]]")
@@ -397,3 +398,37 @@ async def test_exact_usage_limit_reset_duration_and_call_history_api(
 
         res_empty = await client.get("/api/call-records")
         assert res_empty.json()["total"] == 0
+
+
+def test_parse_gemini_api_error_details_jspb_and_dimension_classification() -> None:
+    # 构造标准 GeminiApiErrorDetails JSPB 报文：Field 29 (违规指标与周期) + Field 33 (绝对时间戳)
+    future_epoch = 1900000000.0  # 遥远的未来时间戳
+    payload_fields: list[object] = [None] * 40
+    # Field 29 (index 28): [repeated ICb]
+    # ICb: Field 1 (subject), Field 2 (description), Field 3 (None), Field 4 (metric), Field 5 (period)
+    icb = ["models/gemini-4-hydrogen", "Daily token limit", None, "generativelanguage.googleapis.com/generate_content_tokens_per_model_per_user", "PerDay"]
+    payload_fields[28] = [[icb]]
+    # Field 33 (index 32): Timestamp [seconds, nanos]
+    payload_fields[32] = [int(future_epoch), 0]
+
+    raw_grpc_body = json.dumps([
+        8,
+        "Quota exceeded.",
+        [
+            ["type.googleapis.com/google.internal.alkali.applications.makersuite.v1.GeminiApiErrorDetails", payload_fields]
+        ]
+    ])
+
+    info = parse_quota_error_info("Quota exceeded.", raw_grpc_body)
+    assert info.dimension == "token"
+    assert info.unit == "day"
+    assert info.is_daily is True
+    assert info.metric == "generativelanguage.googleapis.com/generate_content_tokens_per_model_per_user"
+    assert info.description == "Daily token limit"
+    assert info.retry_after_seconds is not None and info.retry_after_seconds > 0
+
+    exc = classify_error(429, raw_grpc_body)
+    assert isinstance(exc, UsageLimitExceeded)
+    assert exc.quota_info is not None
+    assert exc.quota_info.dimension == "token"
+    assert exc.quota_info.unit == "day"

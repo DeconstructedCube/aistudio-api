@@ -159,10 +159,13 @@ def isolate_test_config(monkeypatch, _shared_test_env):
     monkeypatch.setenv("AISTUDIO_ROTATOR_STATE_FILE", str(rotator_file))
     monkeypatch.setenv("AISTUDIO_CALL_HISTORY_FILE", str(history_file))
     from aistudio_api.application.call_history import call_history_store
+    from aistudio_api.infrastructure.account.cookie_parser import invalidate_meta_cache
 
     call_history_store.clear(persist=False)
+    invalidate_meta_cache()
     yield
     call_history_store.clear(persist=False)
+    invalidate_meta_cache()
     if stats_file.exists():
         stats_file.unlink()
     if rotator_file.exists():

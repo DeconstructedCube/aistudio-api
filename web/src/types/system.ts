@@ -69,6 +69,7 @@ export interface CallRecordItem {
   cooldown_seconds?: number | null
   limit_unit: string
   limit_value?: number | null
+  dimension?: string
 }
 
 export interface CallRecordsSummary {

@@ -453,7 +453,13 @@ class AccountStore:
             )
             account_dir.mkdir(parents=True, exist_ok=True)
             _atomic_write_json(account_dir / "auth.json", storage_state)
-            _atomic_write_json(account_dir / "meta.json", meta.to_dict())
+            meta_file = account_dir / "meta.json"
+            _atomic_write_json(meta_file, meta.to_dict())
+            from aistudio_api.infrastructure.account.cookie_parser import (
+                invalidate_meta_cache,
+            )
+
+            invalidate_meta_cache(meta_file)
             registry.accounts[safe_id] = meta
             if registry.active_account_id is None:
                 registry.active_account_id = safe_id
@@ -497,6 +503,11 @@ class AccountStore:
             meta_path = account_dir / "meta.json"
             if meta_path.exists():
                 _atomic_write_json(meta_path, acc.to_dict())
+                from aistudio_api.infrastructure.account.cookie_parser import (
+                    invalidate_meta_cache,
+                )
+
+                invalidate_meta_cache(meta_path)
             self._save_registry(registry)
             return acc
 
@@ -798,6 +809,11 @@ class AccountStore:
             meta_path = account_dir / "meta.json"
             if meta_path.exists():
                 _atomic_write_json(meta_path, acc.to_dict())
+                from aistudio_api.infrastructure.account.cookie_parser import (
+                    invalidate_meta_cache,
+                )
+
+                invalidate_meta_cache(meta_path)
             self._save_registry(registry)
             return acc
 
@@ -814,6 +830,11 @@ class AccountStore:
             meta_path = account_dir / "meta.json"
             if meta_path.exists():
                 _atomic_write_json(meta_path, acc.to_dict())
+                from aistudio_api.infrastructure.account.cookie_parser import (
+                    invalidate_meta_cache,
+                )
+
+                invalidate_meta_cache(meta_path)
             self._save_registry(registry)
             return acc
 
@@ -829,6 +850,11 @@ class AccountStore:
             meta_path = account_dir / "meta.json"
             if meta_path.exists():
                 _atomic_write_json(meta_path, acc.to_dict())
+                from aistudio_api.infrastructure.account.cookie_parser import (
+                    invalidate_meta_cache,
+                )
+
+                invalidate_meta_cache(meta_path)
             self._save_registry(registry)
             return acc
 

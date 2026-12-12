@@ -49,6 +49,7 @@ class CallRecord:
     cooldown_seconds: int | None = None
     limit_unit: str = ""
     limit_value: int | None = None
+    dimension: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -113,6 +114,7 @@ class CallRecord:
             cooldown_seconds=_as_opt_int(raw.get("cooldown_seconds")),
             limit_unit=str(raw.get("limit_unit") or ""),
             limit_value=_as_opt_int(raw.get("limit_value")),
+            dimension=str(raw.get("dimension") or ""),
         )
 
 
@@ -225,6 +227,7 @@ class CallHistoryStore:
         cooldown_seconds: int | None = None,
         limit_unit: str = "",
         limit_value: int | None = None,
+        dimension: str = "",
     ) -> CallRecord:
         self._ensure_loaded()
         pt = 0
@@ -268,6 +271,7 @@ class CallHistoryStore:
             cooldown_seconds=cooldown_seconds,
             limit_unit=limit_unit,
             limit_value=limit_value,
+            dimension=dimension,
         )
         with self._lock:
             self._records.append(rec)

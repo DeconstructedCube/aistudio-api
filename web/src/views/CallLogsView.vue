@@ -143,9 +143,15 @@ onMounted(() => {
 function statusLabel(rec: CallRecordItem): string {
   if (rec.status === 'success') return `成功 ${rec.http_status}`
   if (rec.status === 'rate_limited') {
+    let dimPrefix = '429'
+    if (rec.dimension === 'token') {
+      dimPrefix = rec.limit_unit === 'day' ? '429 TPD' : '429 TPM'
+    } else if (rec.dimension === 'request') {
+      dimPrefix = rec.limit_unit === 'day' ? '429 RPD' : '429 RPM'
+    }
     return rec.cooldown_seconds
-      ? `429 冷却 ${formatCooldown(rec.cooldown_seconds)}`
-      : '429 限流'
+      ? `${dimPrefix} (${formatCooldown(rec.cooldown_seconds)})`
+      : `${dimPrefix} 限流`
   }
   return `错误 ${rec.http_status}`
 }
