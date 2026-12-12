@@ -18,7 +18,7 @@ import {
   Check,
 } from 'lucide-vue-next'
 import { useAccountsStore } from '@/stores/accounts.ts'
-import { formatCooldown } from '@/utils/format.ts'
+import { formatCooldown, formatRateLimitTag } from '@/utils/format.ts'
 
 const props = defineProps<{
   account: AccountWithStats
@@ -55,6 +55,7 @@ const todayRequests = computed(() => {
 const accountsStore = useAccountsStore()
 const detectingEmail = ref(false)
 const detectingTier = ref(false)
+const rotatingCookies = ref(false)
 const togglingEnabled = ref(false)
 const editingGroup = ref(false)
 const groupInput = ref('')
@@ -84,11 +85,7 @@ const cooldownTooltip = computed(() => {
     .map(([m, sec]) => {
       const clean = m.replace(/^models\//, '')
       const detail = today[m]
-      const dim = detail?.last_limit_dimension === 'token'
-        ? (detail.last_limit_unit === 'day' ? 'TPD' : 'TPM')
-        : detail?.last_limit_dimension === 'request'
-          ? (detail.last_limit_unit === 'day' ? 'RPD' : 'RPM')
-          : ''
+      const dim = formatRateLimitTag(detail?.last_limit_dimension, detail?.last_limit_unit)
       const tag = dim ? ` [${dim}]` : ''
       return `${clean}: ${formatCooldown(sec)}${tag}`
     })
@@ -133,6 +130,15 @@ async function handleDetectTier() {
     await accountsStore.detectAccountTier(props.account.id)
   } finally {
     detectingTier.value = false
+  }
+}
+
+async function handleRotateCookies() {
+  rotatingCookies.value = true
+  try {
+    await accountsStore.rotateAccountCookies(props.account.id)
+  } finally {
+    rotatingCookies.value = false
   }
 }
 </script>
@@ -357,6 +363,20 @@ async function handleDetectTier() {
           >
             <span>激活</span>
           </Button>
+
+          <button
+            type="button"
+            class="p-1 text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+            :class="{ 'opacity-50 cursor-not-allowed': rotatingCookies }"
+            title="主动轮换续期此账号及其同源子账号的 Cookie"
+            :disabled="rotatingCookies"
+            @click="handleRotateCookies"
+          >
+            <RefreshCw
+              class="w-3.5 h-3.5"
+              :class="{ 'animate-spin': rotatingCookies }"
+            />
+          </button>
 
           <button
             type="button"

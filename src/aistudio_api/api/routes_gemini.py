@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 
 from aistudio_api.api.response_models import (
     GeminiCountTokensResponse,
@@ -15,16 +18,17 @@ from aistudio_api.application.api_service_gemini import (
     handle_gemini_generate_content,
 )
 from aistudio_api.application.cached_contents import cached_content_store
+from aistudio_api.application.interactions_service import (
+    create_interaction as run_create_interaction,
+    interaction_store,
+)
 from aistudio_api.application.media_operations import (
     handle_gemini_predict,
     handle_gemini_predict_long_running,
     operation_store,
 )
+from aistudio_api.domain.errors import RequestError
 from aistudio_api.infrastructure.gateway.client import AIStudioClient
-from aistudio_api.infrastructure.gateway.interactions import (
-    handle_create_interaction,
-    interaction_store,
-)
 from aistudio_api.infrastructure.utils.logger import get_logger
 
 from .dependencies import get_client
@@ -36,6 +40,17 @@ from .schemas import (
 
 logger = get_logger("routes.gemini")
 router = APIRouter()
+
+
+def _expand_cached_request(
+    req: GeminiGenerateContentRequest,
+) -> tuple[GeminiGenerateContentRequest, int | None]:
+    try:
+        return cached_content_store.expand_into_request(req)
+    except LookupError as exc:
+        raise HTTPException(
+            404, detail={"message": str(exc), "type": "not_found"}
+        ) from exc
 
 
 @router.post(
@@ -52,7 +67,7 @@ async def generate_content(
     client: AIStudioClient = Depends(get_client),
 ):
     logger.debug("收到 generateContent 请求: model=%s", model_path)
-    expanded_req, cached_tokens = cached_content_store.expand_into_request(req)
+    expanded_req, cached_tokens = _expand_cached_request(req)
     res = await handle_gemini_generate_content(
         model_path, expanded_req, client, stream=False
     )
@@ -74,7 +89,7 @@ async def stream_generate_content(
     client: AIStudioClient = Depends(get_client),
 ):
     logger.debug("收到 streamGenerateContent 请求: model=%s", model_path)
-    expanded_req, _ = cached_content_store.expand_into_request(req)
+    expanded_req, _ = _expand_cached_request(req)
     return await handle_gemini_generate_content(
         model_path, expanded_req, client, stream=True
     )
@@ -102,12 +117,10 @@ async def count_tokens(
             tools=req.tools,
             cachedContent=req.cachedContent,
         )
-        expanded, cached_tokens = cached_content_store.expand_into_request(base_req)
+        expanded, cached_tokens = _expand_cached_request(base_req)
         req = GeminiCountTokensRequest(generateContentRequest=expanded)
     elif req.generateContentRequest is not None and req.generateContentRequest.cachedContent:
-        expanded, cached_tokens = cached_content_store.expand_into_request(
-            req.generateContentRequest
-        )
+        expanded, cached_tokens = _expand_cached_request(req.generateContentRequest)
         req = GeminiCountTokensRequest(generateContentRequest=expanded)
     res = await handle_gemini_count_tokens(model_path, req, client)
     if cached_tokens is not None and res.cachedContentTokenCount is None:
@@ -140,7 +153,23 @@ async def create_interaction(
     body: dict[str, object],
     client: AIStudioClient = Depends(get_client),
 ):
-    return await handle_create_interaction(body, client)
+    try:
+        result = await run_create_interaction(body, client)
+    except ValueError as exc:
+        raise HTTPException(
+            400, detail={"message": str(exc), "type": "bad_request"}
+        ) from exc
+    except LookupError as exc:
+        raise HTTPException(
+            404, detail={"message": str(exc), "type": "not_found"}
+        ) from exc
+    if isinstance(result, AsyncGenerator):
+        return StreamingResponse(
+            result,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    return result
 
 
 @router.get("/v1beta/interactions/{interaction_id}")
@@ -228,17 +257,22 @@ async def create_cached_content(
             token_count = counted.totalTokens
     except Exception:
         pass
-    entry = cached_content_store.create(
-        model=model,
-        contents=contents_list,
-        system_instruction=sys_dict,
-        tools=tools_list,
-        tool_config=tool_cfg_dict,
-        display_name=display_name,
-        ttl=ttl,
-        expire_time=expire_time,
-        token_count=token_count,
-    )
+    try:
+        entry = cached_content_store.create(
+            model=model,
+            contents=contents_list,
+            system_instruction=sys_dict,
+            tools=tools_list,
+            tool_config=tool_cfg_dict,
+            display_name=display_name,
+            ttl=ttl,
+            expire_time=expire_time,
+            token_count=token_count,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            400, detail={"message": str(exc), "type": "bad_request"}
+        ) from exc
     return entry.to_metadata()
 
 
@@ -268,7 +302,12 @@ async def update_cached_content(cache_id: str, body: dict[str, object]):
         if (body.get("expireTime") or body.get("expire_time")) is not None
         else None
     )
-    entry = cached_content_store.update(cache_id, ttl=ttl, expire_time=expire_time)
+    try:
+        entry = cached_content_store.update(cache_id, ttl=ttl, expire_time=expire_time)
+    except ValueError as exc:
+        raise HTTPException(
+            400, detail={"message": str(exc), "type": "bad_request"}
+        ) from exc
     if entry is None:
         raise HTTPException(
             404, detail={"message": f"CachedContent '{cache_id}' not found"}
@@ -296,7 +335,16 @@ async def predict_imagen(
     body: dict[str, object],
     client: AIStudioClient = Depends(get_client),
 ):
-    return await handle_gemini_predict(model_path, body, client)
+    try:
+        return await handle_gemini_predict(model_path, body, client)
+    except ValueError as exc:
+        raise HTTPException(
+            400, detail={"message": str(exc), "type": "bad_request"}
+        ) from exc
+    except RequestError as exc:
+        raise HTTPException(
+            exc.status or 502, detail={"message": str(exc)}
+        ) from exc
 
 
 @router.post("/v1beta/{model_path:path}:predictLongRunning")
@@ -307,9 +355,14 @@ async def predict_long_running(
     request: Request,
     client: AIStudioClient = Depends(get_client),
 ):
-    return await handle_gemini_predict_long_running(
-        model_path, body, client, base_url=str(request.base_url)
-    )
+    try:
+        return await handle_gemini_predict_long_running(
+            model_path, body, client, base_url=str(request.base_url)
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            400, detail={"message": str(exc), "type": "bad_request"}
+        ) from exc
 
 
 @router.get("/v1beta/operations/{operation_id}/content")

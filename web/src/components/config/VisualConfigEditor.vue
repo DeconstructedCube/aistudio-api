@@ -20,6 +20,7 @@ import ConfigSwitch from './ConfigSwitch.vue'
 import FieldHelpTip from './FieldHelpTip.vue'
 import Button from '@/components/ui/Button.vue'
 import { systemApi } from '@/api/system.ts'
+import { useConfirm } from '@/composables/useConfirm.ts'
 import { useToastStore } from '@/stores/toast.ts'
 import {
   FileCode,
@@ -45,6 +46,7 @@ const emit = defineEmits<{
 }>()
 
 const toast = useToastStore()
+const { confirm } = useConfirm()
 
 type EditorTab = 'quotas' | 'paid' | 'rotator' | 'models' | 'yaml'
 
@@ -231,7 +233,12 @@ async function handleResetDefaults() {
     models: '模型默认规则 (model_defaults)',
     yaml: '全部核心配置（保留 API Keys 与 WAA 节点）',
   }
-  if (!confirm(`确定要将「${sectionLabelMap[activeTab.value]}」恢复为系统默认推荐配置吗？`)) {
+  if (!(await confirm({
+    title: '恢复默认配置',
+    message: `确定要将「${sectionLabelMap[activeTab.value]}」恢复为系统默认推荐配置吗？`,
+    confirmText: '恢复默认',
+    variant: 'danger',
+  }))) {
     return
   }
 
@@ -330,13 +337,15 @@ const hasUnsavedChanges = computed(() => {
   }
 })
 
-onBeforeRouteLeave((_to, _from, next) => {
+onBeforeRouteLeave(async (_to, _from, next) => {
   if (hasUnsavedChanges.value) {
-    if (confirm('当前配置有未保存的修改，离开本页将丢失修改，确定离开吗？')) {
-      next()
-    } else {
-      next(false)
-    }
+    const ok = await confirm({
+      title: '放弃未保存的修改',
+      message: '当前配置有未保存的修改，离开本页将丢失修改，确定离开吗？',
+      confirmText: '离开',
+      variant: 'danger',
+    })
+    next(ok ? undefined : false)
   } else {
     next()
   }

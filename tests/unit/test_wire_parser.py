@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from aistudio_api.infrastructure.gateway.auxiliary_parser import (
+    coerce_int as _coerce_int,
+)
 from aistudio_api.infrastructure.gateway.wire_parser import (
-    _coerce_int,
     _decode_wire_struct,
     _decode_wire_value,
     _iter_response_chunks,

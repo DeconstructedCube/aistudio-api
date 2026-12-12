@@ -6,6 +6,7 @@ import type { ApiKeyItem } from '@/types'
 import Button from '@/components/ui/Button.vue'
 import Modal from '@/components/ui/Modal.vue'
 import { useClipboard } from '@/composables/useClipboard.ts'
+import { useConfirm } from '@/composables/useConfirm.ts'
 import {
   Key,
   Plus,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-vue-next'
 
 const toast = useToastStore()
+const { confirm } = useConfirm()
 
 const apiKeys = ref<ApiKeyItem[]>([])
 const loading = ref(false)
@@ -117,7 +119,12 @@ async function handleSaveEditName() {
 }
 
 async function handleDeleteKey(item: ApiKeyItem) {
-  if (confirm(`确定要删除 API Key "${item.name}" 吗？删除后使用该 Key 的客户端将无法访问。`)) {
+  if (await confirm({
+    title: '删除 API Key',
+    message: `确定要删除 API Key "${item.name}" 吗？删除后使用该 Key 的客户端将无法访问。`,
+    confirmText: '删除',
+    variant: 'danger',
+  })) {
     try {
       await systemApi.deleteApiKey(item.key)
       toast.success('API Key 已删除')

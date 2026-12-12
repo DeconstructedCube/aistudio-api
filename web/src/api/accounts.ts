@@ -88,6 +88,19 @@ export const accountsApi = {
     })
   },
 
+  rotateCookies(id: string): Promise<{
+    ok: boolean
+    account_id: string
+    status: number
+    updated: string[]
+    skipped?: string | null
+    error?: string | null
+  }> {
+    return request(`/api/accounts/${encodeURIComponent(id)}/rotate-cookies`, {
+      method: 'POST',
+    })
+  },
+
   updateGroup(id: string, group: string): Promise<Account> {
     return request<Account>(`/api/accounts/${encodeURIComponent(id)}/group`, {
       method: 'PUT',

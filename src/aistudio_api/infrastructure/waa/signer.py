@@ -70,6 +70,28 @@ def extract_content_digest(contents: list[AistudioContent]) -> tuple[str, str]:
     return prompt, content_hash
 
 
+def extract_page_prompt(contents: list[AistudioContent]) -> str:
+    """Extract non-thought text parts from the final turn for WAA page state sync."""
+    if not contents:
+        return ""
+    last_turn = contents[-1]
+    return " ".join(
+        str(part.text)
+        for part in last_turn.parts
+        if (
+            not part.thought
+            and part.text
+            and part.inline_data is None
+            and part.file_id is None
+            and part.function_call is None
+            and part.function_response is None
+            and part.executable_code is None
+            and part.code_execution_result is None
+            and part.video_metadata is None
+        )
+    )
+
+
 class LocalIpcProofSigner:
     """Signs requests via the local SpiderMonkey 152 waa-signer stdio IPC child."""
 
@@ -95,6 +117,8 @@ class LocalIpcProofSigner:
         tier: str | None = None,
         model: str = "models/gemini-3.7-flash",
         prompt: str = "",
+        page_prompt: str | None = None,
+        digest: str | None = None,
         wire_contents: list[Any] | None = None,
         force_recreate: bool = False,
     ) -> str:
@@ -116,6 +140,10 @@ class LocalIpcProofSigner:
         }
         if settings.proxy_url:
             payload["proxy"] = settings.proxy_url
+        if page_prompt is not None:
+            payload["pagePrompt"] = page_prompt
+        if digest:
+            payload["digest"] = digest
         if wire_contents is not None:
             payload["wireContents"] = wire_contents
         if force_recreate:
@@ -260,7 +288,7 @@ class WaaSigner:
     ) -> str:
         """Compute content hash and generate fresh WAA proof token."""
         prompt, content_hash = extract_content_digest(contents)
-        wire_contents = [c.to_wire() for c in contents]
+        page_prompt = extract_page_prompt(contents)
         logger.debug(
             "计算请求摘要: hash=%s, prompt_len=%d, u/%s",
             content_hash[:8],
@@ -274,6 +302,7 @@ class WaaSigner:
             tier=tier,
             model=model,
             prompt=prompt,
-            wire_contents=wire_contents,
+            page_prompt=page_prompt,
+            digest=content_hash,
             force_recreate=force_recreate,
         )

@@ -9,13 +9,12 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
-from fastapi import HTTPException
-
 from aistudio_api.application.account_orchestrator import (
     ensure_active_account,
     record_rotator_event,
 )
 from aistudio_api.domain.errors import (
+    RequestError,
     SessionExpiredError,
     TransportError,
     classify_error,
@@ -23,7 +22,7 @@ from aistudio_api.domain.errors import (
     is_login_redirect_payload,
 )
 from aistudio_api.infrastructure.gateway.client import AIStudioClient
-from aistudio_api.infrastructure.gateway.interactions import (
+from aistudio_api.infrastructure.gateway.interactions_rpc import (
     decode_base64_media_from_interaction_raw,
     send_upstream_interaction_stream,
 )
@@ -149,19 +148,11 @@ async def handle_gemini_predict(
     )
     instances = body.get("instances")
     if not isinstance(instances, list) or not instances:
-        raise HTTPException(
-            400, detail={"message": "instances is required", "type": "bad_request"}
-        )
+        raise ValueError("instances is required")
     first = instances[0] if isinstance(instances[0], dict) else {}
     prompt = str(first.get("prompt") or "").strip()
     if not prompt:
-        raise HTTPException(
-            400,
-            detail={
-                "message": "instances[0].prompt is required",
-                "type": "bad_request",
-            },
-        )
+        raise ValueError("instances[0].prompt is required")
     raw_params = body.get("parameters")
     params: dict[str, object] = raw_params if isinstance(raw_params, dict) else {}
     sample_count = int(str(params.get("sampleCount") or 1))
@@ -202,9 +193,9 @@ async def handle_gemini_predict(
     raw_text = raw.decode("utf-8", errors="replace")
     if status != 200:
         err = classify_error(status, raw_text)
-        raise HTTPException(
+        raise RequestError(
             429 if status == 429 else 404 if status == 404 else status,
-            detail={"message": str(err)},
+            str(err),
         ) from err
     if is_login_redirect_payload(raw_text):
         raise SessionExpiredError("登录态已失效: 被重定向至 Google 登录页")
@@ -228,19 +219,11 @@ async def handle_gemini_predict_long_running(
     )
     instances = body.get("instances")
     if not isinstance(instances, list) or not instances:
-        raise HTTPException(
-            400, detail={"message": "instances is required", "type": "bad_request"}
-        )
+        raise ValueError("instances is required")
     first = instances[0] if isinstance(instances[0], dict) else {}
     prompt = str(first.get("prompt") or "").strip()
     if not prompt:
-        raise HTTPException(
-            400,
-            detail={
-                "message": "instances[0].prompt is required",
-                "type": "bad_request",
-            },
-        )
+        raise ValueError("instances[0].prompt is required")
     raw_params = body.get("parameters")
     params: dict[str, object] = raw_params if isinstance(raw_params, dict) else {}
     video_cfg: dict[str, object] = {

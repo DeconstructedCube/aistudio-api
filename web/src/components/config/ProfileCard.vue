@@ -1,26 +1,13 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { ModelProfileItem } from './types.ts'
-import {
-  TOOL_SUGGESTIONS,
-  IMAGE_MODE_OPTIONS,
-  THINKING_LEVEL_OPTIONS,
-  MEDIA_RESOLUTION_OPTIONS,
-} from './schema.ts'
 import ConfigSwitch from './ConfigSwitch.vue'
-import ConfigSelect from './ConfigSelect.vue'
 import ConfigInput from './ConfigInput.vue'
 import ConfigTagList from './ConfigTagList.vue'
-import ConfigSafetyGrid from './ConfigSafetyGrid.vue'
 import FieldHelpTip from './FieldHelpTip.vue'
-import {
-  ChevronDown,
-  ChevronRight,
-  Trash2,
-  Cpu,
-  Wrench,
-  Layers,
-} from 'lucide-vue-next'
+import ModelRuleFields from './ModelRuleFields.vue'
+import { useConfirm } from '@/composables/useConfirm.ts'
+import { ChevronDown, ChevronRight, Trash2, Layers } from 'lucide-vue-next'
 
 const props = defineProps<{
   profile: ModelProfileItem
@@ -32,36 +19,22 @@ const emit = defineEmits<{
   delete: []
 }>()
 
+const { confirm } = useConfirm()
 const expanded = ref(true)
 
-function handleDelete() {
-  if (confirm(`确定要删除规则组 "${props.profile.name || 'unnamed'}" 吗？`)) {
+async function handleDelete() {
+  if (await confirm({
+    title: '删除规则组',
+    message: `确定要删除规则组 "${props.profile.name || 'unnamed'}" 吗？`,
+    confirmText: '删除',
+    variant: 'danger',
+  })) {
     emit('delete')
   }
 }
 
 function updateField<K extends keyof ModelProfileItem>(key: K, val: ModelProfileItem[K]) {
-  const next = { ...props.profile, [key]: val }
-  emit('update:profile', next)
-}
-
-function updateGenerationConfig<K extends keyof NonNullable<ModelProfileItem['generation_config_defaults']>>(
-  key: K,
-  val: NonNullable<ModelProfileItem['generation_config_defaults']>[K]
-) {
-  const currentGen = props.profile.generation_config_defaults || {}
-  const nextGen = { ...currentGen, [key]: val }
-  updateField('generation_config_defaults', nextGen)
-}
-
-function updateThinkingConfig(level: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | null) {
-  const currentGen = props.profile.generation_config_defaults || {}
-  const currentThinking = currentGen.thinking_config || { mode: 1 }
-  if (level === null) {
-    updateGenerationConfig('thinking_config', null)
-  } else {
-    updateGenerationConfig('thinking_config', { ...currentThinking, level })
-  }
+  emit('update:profile', { ...props.profile, [key]: val })
 }
 </script>
 
@@ -197,138 +170,11 @@ function updateThinkingConfig(level: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | nul
         </div>
       </div>
 
-      <!-- Default Tools -->
-      <div class="p-3.5 bg-gray-50/70 border border-gray-200/70 rounded-xl space-y-2">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2 text-xs font-bold text-gray-800">
-            <Wrench class="w-4 h-4 text-brand-600" />
-            <span>默认内置工具</span>
-          </div>
-          <FieldHelpTip schema-key="profile.default_tools" />
-        </div>
-        <ConfigTagList
-          :model-value="profile.default_tools || []"
-          label="已启用的默认工具"
-          description="客户端未显式传 tools 时，默认自动挂载的工具"
-          :suggestions="TOOL_SUGGESTIONS"
-          @update:model-value="updateField('default_tools', $event as string[])"
-        />
-      </div>
-
-      <!-- Generation Config Defaults -->
-      <div class="p-3.5 bg-gray-50/70 border border-gray-200/70 rounded-xl space-y-3">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2 text-xs font-bold text-gray-800">
-            <Cpu class="w-4 h-4 text-brand-600" />
-            <span>生成参数默认值</span>
-          </div>
-          <FieldHelpTip schema-key="generation.defaults" />
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-          <div class="flex items-center gap-1.5">
-            <div class="flex-1">
-              <ConfigSelect
-                :model-value="profile.generation_config_defaults?.image_output_mode"
-                label="图片输出模式"
-                :options="IMAGE_MODE_OPTIONS"
-                @update:model-value="updateGenerationConfig('image_output_mode', $event as string | null)"
-              />
-            </div>
-            <FieldHelpTip
-              schema-key="generation.image_output_mode"
-              class="mt-4 shrink-0"
-            />
-          </div>
-
-          <div class="flex items-center gap-1.5">
-            <div class="flex-1">
-              <ConfigSelect
-                :model-value="profile.generation_config_defaults?.thinking_config?.level"
-                label="思考强度等级"
-                :options="THINKING_LEVEL_OPTIONS"
-                @update:model-value="updateThinkingConfig($event as any)"
-              />
-            </div>
-            <FieldHelpTip
-              schema-key="generation.thinking_level"
-              class="mt-4 shrink-0"
-            />
-          </div>
-
-          <div class="flex items-center gap-1.5">
-            <div class="flex-1">
-              <ConfigSelect
-                :model-value="profile.generation_config_defaults?.media_resolution"
-                label="多模态输入分辨率"
-                :options="MEDIA_RESOLUTION_OPTIONS"
-                @update:model-value="updateGenerationConfig('media_resolution', $event as any)"
-              />
-            </div>
-            <FieldHelpTip
-              schema-key="generation.media_resolution"
-              class="mt-4 shrink-0"
-            />
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <div class="flex items-center gap-1.5">
-            <div class="flex-1">
-              <ConfigSwitch
-                :model-value="Boolean(profile.drop_unsupported_params)"
-                label="自动过滤不支持的参数"
-                description="自动过滤未知安全类别与不兼容工具，避免报错"
-                @update:model-value="updateField('drop_unsupported_params', $event)"
-              />
-            </div>
-            <FieldHelpTip
-              schema-key="profile.drop_unsupported_params"
-              class="shrink-0"
-            />
-          </div>
-
-          <div class="flex items-center gap-1.5">
-            <div class="flex-1">
-              <ConfigSwitch
-                :model-value="Boolean(profile.disable_safety_settings)"
-                label="完全关闭安全规则"
-                description="生图模型开启以避免误拦截"
-                @update:model-value="updateField('disable_safety_settings', $event)"
-              />
-            </div>
-            <FieldHelpTip
-              schema-key="safety.disable_safety_settings"
-              class="shrink-0"
-            />
-          </div>
-        </div>
-
-        <div class="flex items-center gap-1.5 pt-1">
-          <div class="flex-1">
-            <ConfigTagList
-              :model-value="profile.clear_generation_config_indexes || []"
-              label="清空特定字段下标"
-              description="发送前清除的 wire 数组索引 (如 7, 13, 17)"
-              :is-number="true"
-              placeholder="输入数字下标按回车"
-              @update:model-value="updateField('clear_generation_config_indexes', $event as number[])"
-            />
-          </div>
-          <FieldHelpTip
-            schema-key="generation.clear_indexes"
-            class="mt-4 shrink-0"
-          />
-        </div>
-      </div>
-
-
-      <!-- Safety Settings (If not completely disabled) -->
-      <div v-if="!profile.disable_safety_settings">
-        <ConfigSafetyGrid
-          :model-value="profile.safety_settings || {}"
-          @update:model-value="updateField('safety_settings', $event)"
-        />
-      </div>
+      <ModelRuleFields
+        :model-value="profile"
+        :show-image-switch="false"
+        @update:field="(k, v) => updateField(k as keyof ModelProfileItem, v as never)"
+      />
     </div>
   </div>
 </template>

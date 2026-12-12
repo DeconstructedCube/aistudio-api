@@ -11,11 +11,7 @@ from aistudio_api.api.routes_live import _parse_webchannel_frames
 from aistudio_api.api.schemas import GeminiGenerateContentRequest
 from aistudio_api.application.account_rotator import AccountRotator, AccountStats
 from aistudio_api.application.cached_contents import CachedContentStore
-from aistudio_api.application.chat_service import (
-    encode_playground_function_name,
-    encode_schema_to_wire,
-    normalize_gemini_request,
-)
+from aistudio_api.application.chat_service import normalize_gemini_request
 from aistudio_api.domain.errors import (
     UsageLimitExceeded,
     classify_error,
@@ -23,13 +19,17 @@ from aistudio_api.domain.errors import (
 )
 from aistudio_api.domain.models import CandidatePart
 from aistudio_api.infrastructure.account.account_store import AccountStore
+from aistudio_api.infrastructure.gateway.auxiliary_parser import (
+    parse_count_tokens_response,
+)
 from aistudio_api.infrastructure.gateway.client import PreparedRequest
+from aistudio_api.infrastructure.gateway.schema_encoder import (
+    encode_playground_function_name,
+    encode_schema_to_wire,
+)
 from aistudio_api.infrastructure.gateway.streaming import StreamingGateway
 from aistudio_api.infrastructure.gateway.wire_codec import encode_count_tokens_body
-from aistudio_api.infrastructure.gateway.wire_parser import (
-    parse_count_tokens_response,
-    parse_response_chunk,
-)
+from aistudio_api.infrastructure.gateway.wire_parser import parse_response_chunk
 from aistudio_api.infrastructure.gateway.wire_types import (
     AistudioContent,
     AistudioPart,

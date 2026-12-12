@@ -16,6 +16,10 @@ from aistudio_api.domain.errors import (
     is_login_redirect_payload,
 )
 from aistudio_api.domain.models import ModelOutput
+from aistudio_api.infrastructure.gateway.auxiliary_parser import (
+    parse_count_tokens_response,
+    parse_decision_response,
+)
 from aistudio_api.infrastructure.gateway.headers import (
     merge_header_case_insensitive,
 )
@@ -35,8 +39,6 @@ from aistudio_api.infrastructure.gateway.wire_codec import (
 )
 from aistudio_api.infrastructure.gateway.wire_parser import (
     is_upstream_policy_block_text,
-    parse_count_tokens_response,
-    parse_decision_response,
     parse_text_output,
 )
 from aistudio_api.infrastructure.gateway.wire_types import AistudioContent
@@ -234,17 +236,14 @@ class AIStudioClient:
                 generation_config_overrides=generation_config_overrides,
                 force_recreate_signer=force_recreate_signer,
             )
-        from aistudio_api.infrastructure.gateway.streaming import (
-            _CONTINUATION_ROUND_TOKENS,
-            _MAX_CONTINUATION_ROUNDS,
-            _build_continuation_body,
-            _merge_continuation_usage,
+        from aistudio_api.infrastructure.gateway.continuation import (
+            MAX_CONTINUATION_ROUNDS,
+            build_continuation_body,
+            merge_candidate_output,
+            should_continue_output,
         )
         from aistudio_api.infrastructure.gateway.wire_codec import (
             _supports_long_output_capability,
-        )
-        from aistudio_api.infrastructure.gateway.wire_spec import (
-            WIRE_FINISH_REASON_CONTINUING,
         )
 
         supports_continuation = _supports_long_output_capability(model)
@@ -252,7 +251,7 @@ class AIStudioClient:
         current_body = effective_prep.body
         merged_output: ModelOutput | None = None
 
-        for continuation_round in range(_MAX_CONTINUATION_ROUNDS + 1):
+        for continuation_round in range(MAX_CONTINUATION_ROUNDS + 1):
             status, raw = await self._session.send_request(
                 body=current_body,
                 url=effective_prep.url,
@@ -271,50 +270,23 @@ class AIStudioClient:
             output = parse_text_output(raw_text)
             if is_upstream_policy_block_text(output.text):
                 raise RequestError(400, "Upstream prompt blocked by Google policy")
-            if merged_output is None:
-                merged_output = output
-            elif output.candidates and merged_output.candidates:
-                mc = merged_output.candidates[0]
-                nc = output.candidates[0]
-                mc.text += nc.text
-                mc.thinking += nc.thinking
-                mc.parts.extend(nc.parts)
-                mc.images.extend(nc.images)
-                mc.reasoning_images.extend(nc.reasoning_images)
-                mc.function_calls.extend(nc.function_calls)
-                mc.function_responses.extend(nc.function_responses)
-                if nc.finish_reason is not None:
-                    mc.finish_reason = nc.finish_reason
-                if nc.finish_message:
-                    mc.finish_message = nc.finish_message
-                if nc.continuation_token:
-                    mc.continuation_token = nc.continuation_token
-                merged_usage = _merge_continuation_usage(
-                    merged_output.usage or None, output.usage or None
-                )
-                if merged_usage:
-                    merged_output.usage = merged_usage
+            merged_output = merge_candidate_output(merged_output, output)
 
             cand = output.candidates[0] if output.candidates else None
             cont_token = output.continuation_token or (
                 cand.continuation_token if cand else ""
             )
             raw_fr = cand.finish_reason if cand else None
-            should_continue = (
-                supports_continuation
-                and continuation_round < _MAX_CONTINUATION_ROUNDS
-                and bool(cont_token)
-                and (
-                    raw_fr == WIRE_FINISH_REASON_CONTINUING
-                    or (
-                        raw_fr == 2
-                        and (continuation_round + 1) * _CONTINUATION_ROUND_TOKENS
-                        < total_output_limit
-                    )
-                )
-            )
-            if should_continue:
-                current_body = _build_continuation_body(
+            if should_continue_output(
+                supports_continuation=supports_continuation,
+                continuation_round=continuation_round,
+                continuation_token=cont_token,
+                raw_finish_reason=raw_fr,
+                final_finish_reason=raw_fr,
+                total_output_limit=total_output_limit,
+                require_token_on_continuing=False,
+            ):
+                current_body = build_continuation_body(
                     effective_prep.body,
                     cont_token,
                     continuation_round + 1,

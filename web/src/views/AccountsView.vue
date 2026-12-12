@@ -2,9 +2,11 @@
 import { ref, computed } from 'vue'
 import { useAccountsStore } from '@/stores/accounts.ts'
 import { useSystemStore } from '@/stores/system.ts'
+import { useConfirm } from '@/composables/useConfirm.ts'
 import { usePolling } from '@/composables/usePolling.ts'
 import type { AccountWithStats } from '@/types/accounts.ts'
 import Button from '@/components/ui/Button.vue'
+import Modal from '@/components/ui/Modal.vue'
 import AccountTable from '@/components/accounts/AccountTable.vue'
 import CookieImportModal from '@/components/modals/CookieImportModal.vue'
 import EditAccountModal from '@/components/modals/EditAccountModal.vue'
@@ -20,6 +22,7 @@ import {
 } from 'lucide-vue-next'
 const accountsStore = useAccountsStore()
 const systemStore = useSystemStore()
+const { confirm } = useConfirm()
 
 const importModalOpen = ref(false)
 const editModalOpen = ref(false)
@@ -63,7 +66,12 @@ function handleEditName(acc: AccountWithStats) {
 }
 
 async function handleClearAllCooldowns() {
-  if (confirm('确定要清除全部账号的所有模型 429 锁定吗？')) {
+  if (await confirm({
+    title: '重置所有冷却锁定',
+    message: '确定要清除全部账号的所有模型 429 锁定吗？',
+    confirmText: '重置锁定',
+    variant: 'danger',
+  })) {
     await systemStore.clearCooldown()
     await accountsStore.fetchAll()
   }
@@ -87,7 +95,12 @@ async function handleSaveSnapshot() {
 }
 
 async function handleDeletePreset(presetId: string, name: string) {
-  if (confirm(`确定删除自定义方案「${name}」吗？`)) {
+  if (await confirm({
+    title: '删除预设方案',
+    message: `确定删除自定义方案「${name}」吗？`,
+    confirmText: '删除',
+    variant: 'danger',
+  })) {
     await accountsStore.deletePreset(presetId)
   }
 }
@@ -229,14 +242,12 @@ async function handleDeletePreset(presetId: string, name: string) {
     />
 
     <!-- Snapshot Save Modal -->
-    <div
-      v-if="snapshotModalOpen"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+    <Modal
+      v-model="snapshotModalOpen"
+      title="保存账号预设"
+      max-width="md"
     >
-      <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl border border-gray-100 space-y-4">
-        <h3 class="font-bold text-gray-900 text-base">
-          保存账号预设
-        </h3>
+      <div class="space-y-4">
         <div class="p-2.5 bg-brand-50/70 border border-brand-200/60 rounded-xl text-xs text-brand-900">
           当前方案将包含 <strong>{{ accountsStore.accounts.filter(a => a.enabled !== false).length }}</strong> 个已启用账号
         </div>
@@ -247,7 +258,7 @@ async function handleDeletePreset(presetId: string, name: string) {
               v-model="snapshotName"
               type="text"
               placeholder="如：白班专属池、低延迟优先等"
-              class="w-full px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 font-sans"
+              class="w-full px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 font-sans"
             >
           </div>
           <div>
@@ -256,30 +267,31 @@ async function handleDeletePreset(presetId: string, name: string) {
               v-model="snapshotDesc"
               type="text"
               placeholder="说明此方案的适用场景"
-              class="w-full px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 font-sans"
+              class="w-full px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 font-sans"
             >
           </div>
         </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <Button
-            variant="outline"
-            size="sm"
-            @click="snapshotModalOpen = false"
-          >
-            取消
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            :disabled="!snapshotName.trim()"
-            @click="handleSaveSnapshot"
-          >
-            <Check class="w-3.5 h-3.5" />
-            <span>确认保存</span>
-          </Button>
-        </div>
       </div>
-    </div>
+
+      <template #footer>
+        <Button
+          variant="outline"
+          size="sm"
+          @click="snapshotModalOpen = false"
+        >
+          取消
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          :disabled="!snapshotName.trim()"
+          @click="handleSaveSnapshot"
+        >
+          <Check class="w-3.5 h-3.5" />
+          <span>确认保存</span>
+        </Button>
+      </template>
+    </Modal>
 
     <!-- Cookie Import Modal -->
     <CookieImportModal v-model="importModalOpen" />

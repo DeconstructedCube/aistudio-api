@@ -1,27 +1,25 @@
-"""Google Protobuf wire array parser for AI Studio gateway responses.
-
-Reverse-engineered Protobuf-over-JSON array specifications are documented in:
-docs/WIRE_SPECIFICATION.md
-"""
+"""Google Protobuf wire array parser for AI Studio gateway GenerateContent responses."""
 
 from __future__ import annotations
 
 import base64
 import json
 import re
-import struct
 
-from aistudio_api.domain.errors import TransportError
 from aistudio_api.domain.models import (
     Candidate,
     CandidatePart,
     GeneratedImage,
     ModelOutput,
 )
+from aistudio_api.infrastructure.gateway.auxiliary_parser import coerce_int
+from aistudio_api.infrastructure.gateway.media_audio import (
+    merge_audio_candidate_parts,
+    merge_audio_images,
+    pcm_to_wav,
+)
 from aistudio_api.infrastructure.gateway.wire_spec import (
-    DECISION_USAGE_MODALITY_NAMES,
     WIRE_FINISH_REASON_CONTINUING,
-    DecisionAnswerIndex,
 )
 from aistudio_api.infrastructure.utils.common import (
     decode_base64_images,
@@ -30,53 +28,38 @@ from aistudio_api.infrastructure.utils.common import (
 
 _ROLE_NAMES = frozenset({"model", "user", "system", "assistant"})
 
-# ==============================================================================
-# Google Protobuf-over-JSON Wire Array Specifications (docs/WIRE_SPECIFICATION.md)
-# ==============================================================================
-# Top-level chunk indexes (WIRE_SPECIFICATION.md §7.1)
-WIRE_CHUNK_CANDIDATES_INDEX = 0  # Field 1 candidates container [[candidate, ...]]
-WIRE_CHUNK_USAGE_INDEX = 2  # Field 3 usage metadata array
-WIRE_CHUNK_PROMPT_FEEDBACK_INDEX = (
-    1  # Field 2 PromptFeedback [blockReason, safetyRatings, blockReasonMessage]
-)
-WIRE_RESPONSE_ID_INDEX = 7  # Field 8 response unique ID string
+WIRE_CHUNK_CANDIDATES_INDEX = 0
+WIRE_CHUNK_USAGE_INDEX = 2
+WIRE_CHUNK_PROMPT_FEEDBACK_INDEX = 1
+WIRE_RESPONSE_ID_INDEX = 7
 
-# Candidate Part indexes inside content[0] ([parts, role]) (WIRE_SPECIFICATION.md §3.2)
-WIRE_PART_THOUGHT_LEAD_INDEX = 0  # Field 1 boolean thought flag (fallback)
-WIRE_PART_TEXT_INDEX = 1  # Field 2 text string
-WIRE_PART_INLINE_DATA_INDEX = 2  # Field 3 [mimeType, base64_data]
-WIRE_PART_FUNCTION_CALL_INDEX = 3  # Field 4 [name, args_struct, call_id]
-WIRE_PART_FUNCTION_RESPONSE_INDEX = 4  # Field 5 [name, response_struct, call_id]
-WIRE_PART_FILE_DATA_INDEX = 5  # Field 6 [file_id]
-WIRE_PART_EXECUTABLE_CODE_INDEX = 8  # Field 9 code execution script string
-WIRE_PART_CODE_EXECUTION_RESULT_INDEX = 9  # Field 10 code execution output string
-WIRE_PART_THOUGHT_FLAG_INDEX = 10  # Field 11 boolean thought flag (primary)
-WIRE_PART_FUNCTION_CALL_ALT_INDEX = 10  # Field 11 function call alternative slot
-WIRE_PART_FUNCTION_RESPONSE_ALT_INDEX = (
-    11  # Field 12 function response alternative slot
-)
-WIRE_PART_THOUGHT_ALT_FLAG_INDEX = (
-    12  # Field 13 integer 1 thought flag (AI Studio variant)
-)
-WIRE_PART_THOUGHT_SIGNATURE_INDEX = 14  # Field 15 thought cryptographic signature token
-WIRE_PART_VIDEO_METADATA_INDEX = 40  # Field 41 video metadata struct
+WIRE_PART_THOUGHT_LEAD_INDEX = 0
+WIRE_PART_TEXT_INDEX = 1
+WIRE_PART_INLINE_DATA_INDEX = 2
+WIRE_PART_FUNCTION_CALL_INDEX = 3
+WIRE_PART_FUNCTION_RESPONSE_INDEX = 4
+WIRE_PART_FILE_DATA_INDEX = 5
+WIRE_PART_EXECUTABLE_CODE_INDEX = 8
+WIRE_PART_CODE_EXECUTION_RESULT_INDEX = 9
+WIRE_PART_THOUGHT_FLAG_INDEX = 10
+WIRE_PART_FUNCTION_CALL_ALT_INDEX = 10
+WIRE_PART_FUNCTION_RESPONSE_ALT_INDEX = 11
+WIRE_PART_THOUGHT_ALT_FLAG_INDEX = 12
+WIRE_PART_THOUGHT_SIGNATURE_INDEX = 14
+WIRE_PART_VIDEO_METADATA_INDEX = 40
 
-# UsageMetadata indexes inside chunk[2] (WIRE_SPECIFICATION.md §7.3)
-WIRE_USAGE_PROMPT_TOKENS = 0  # Field 1 prompt token count
-WIRE_USAGE_VISIBLE_COMPLETION = 1  # Field 2 visible completion token count
-WIRE_USAGE_TOTAL_TOKENS = 2  # Field 3 total token count
-WIRE_USAGE_CACHED_TOKENS = 3  # Field 4 cached prompt token count
-WIRE_USAGE_PROMPT_DETAILS = 4  # Field 5 prompt tokens breakdown structure
-WIRE_USAGE_REASONING_TOKENS = 9  # Field 10 thinking/reasoning token count
+WIRE_USAGE_PROMPT_TOKENS = 0
+WIRE_USAGE_VISIBLE_COMPLETION = 1
+WIRE_USAGE_TOTAL_TOKENS = 2
+WIRE_USAGE_CACHED_TOKENS = 3
+WIRE_USAGE_PROMPT_DETAILS = 4
+WIRE_USAGE_REASONING_TOKENS = 9
 
-# Candidate indexes inside chunk[0][0] (WIRE_SPECIFICATION.md §7.2)
-WIRE_CANDIDATE_CONTENT = 0  # Field 1 [parts, role]
-WIRE_CANDIDATE_FINISH_REASON = 1  # Field 2 finish reason enum code
-WIRE_CANDIDATE_FINISH_MESSAGE = 3  # Field 4 finish message string
-WIRE_CANDIDATE_SAFETY_RATINGS = 4  # Field 5 safety ratings array
+WIRE_CANDIDATE_CONTENT = 0
+WIRE_CANDIDATE_FINISH_REASON = 1
+WIRE_CANDIDATE_FINISH_MESSAGE = 3
+WIRE_CANDIDATE_SAFETY_RATINGS = 4
 
-# BlockReason -> FinishReason mapping from AI Studio frontend (dOb):
-# 0: UNSPECIFIED -> 0, 1: SAFETY -> 3, 2: OTHER -> 5, 3: BLOCKLIST -> 7, 4: PROHIBITED_CONTENT -> 8, 5: IMAGE_SAFETY -> 11
 _PROMPT_BLOCK_TO_FINISH_REASON: dict[int, int] = {
     0: 0,
     1: 3,
@@ -108,9 +91,22 @@ _STRING_FINISH_REASON_TO_CODE: dict[str, int] = {
     "MISSING_THOUGHT_SIGNATURE": 18,
 }
 
+_KNOWN_TERMINAL_FINISH_REASON_CODES: frozenset[int] = frozenset(
+    code for code in _STRING_FINISH_REASON_TO_CODE.values() if code != 0
+)
+
+_UPSTREAM_POLICY_BLOCK_RE = re.compile(
+    r"(?:"
+    r"the\s+prompt\s+could\s+not\s+be\s+submitted[\s\S]{0,300}?"
+    r"(?:prohibited\s+use\s+policy|violate\s+google|sensitive\s+words)"
+    r"|^\W*the\s+prompt\s+could\s+not\s+be\s+submitted\."
+    r")",
+    re.IGNORECASE,
+)
+
 
 def _parse_finish_reason_value(raw_val: object) -> int | None:
-    coerced = _coerce_int(raw_val)
+    coerced = coerce_int(raw_val)
     if coerced is not None:
         return coerced
     if isinstance(raw_val, str):
@@ -118,11 +114,6 @@ def _parse_finish_reason_value(raw_val: object) -> int | None:
         if key in _STRING_FINISH_REASON_TO_CODE:
             return _STRING_FINISH_REASON_TO_CODE[key]
     return None
-
-
-_KNOWN_TERMINAL_FINISH_REASON_CODES: frozenset[int] = frozenset(
-    code for code in _STRING_FINISH_REASON_TO_CODE.values() if code != 0
-)
 
 
 def is_terminal_wire_finish_reason(raw_val: object) -> bool:
@@ -142,16 +133,6 @@ def is_terminal_wire_finish_reason(raw_val: object) -> bool:
     return False
 
 
-_UPSTREAM_POLICY_BLOCK_RE = re.compile(
-    r"(?:"
-    r"the\s+prompt\s+could\s+not\s+be\s+submitted[\s\S]{0,300}?"
-    r"(?:prohibited\s+use\s+policy|violate\s+google|sensitive\s+words)"
-    r"|^\W*the\s+prompt\s+could\s+not\s+be\s+submitted\."
-    r")",
-    re.IGNORECASE,
-)
-
-
 def is_upstream_policy_block_text(text: str | None) -> bool:
     """Return True when upstream returned a pseudo-200 policy rejection message."""
     if not text:
@@ -160,151 +141,6 @@ def is_upstream_policy_block_text(text: str | None) -> bool:
     if not candidate:
         return False
     return _UPSTREAM_POLICY_BLOCK_RE.match(candidate) is not None
-
-
-def pcm_to_wav(
-    pcm_data: bytes,
-    sample_rate: int = 24000,
-    channels: int = 1,
-    bit_depth: int = 16,
-) -> bytes:
-    byte_rate = sample_rate * channels * (bit_depth // 8)
-    block_align = channels * (bit_depth // 8)
-    data_size = len(pcm_data)
-    total_size = 36 + data_size
-    header = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        total_size,
-        b"WAVE",
-        b"fmt ",
-        16,
-        1,
-        channels,
-        sample_rate,
-        byte_rate,
-        block_align,
-        bit_depth,
-        b"data",
-        data_size,
-    )
-    return header + pcm_data
-
-
-def _is_pcm_or_wav_audio(mime: str) -> bool:
-    lowered = mime.lower()
-    return lowered in ("audio/wav", "audio/x-wav", "audio/l16", "audio/pcm") or (
-        lowered.startswith("audio/") and "rate=24000" in lowered
-    )
-
-
-def merge_audio_images(images: list[GeneratedImage]) -> list[GeneratedImage]:
-    if not images:
-        return []
-    result: list[GeneratedImage] = []
-    current_audio_pcm: list[bytes] = []
-    last_thought_sig = ""
-    for item in images:
-        if _is_pcm_or_wav_audio(item.mime):
-            pcm = item.data[44:] if item.data.startswith(b"RIFF") else item.data
-            current_audio_pcm.append(pcm)
-            if item.thought_signature:
-                last_thought_sig = item.thought_signature
-        else:
-            if current_audio_pcm:
-                merged_wav = pcm_to_wav(b"".join(current_audio_pcm), sample_rate=24000)
-                result.append(
-                    GeneratedImage(
-                        mime="audio/wav",
-                        data=merged_wav,
-                        size=len(merged_wav),
-                        thought_signature=last_thought_sig,
-                    )
-                )
-                current_audio_pcm = []
-                last_thought_sig = ""
-            result.append(item)
-    if current_audio_pcm:
-        merged_wav = pcm_to_wav(b"".join(current_audio_pcm), sample_rate=24000)
-        result.append(
-            GeneratedImage(
-                mime="audio/wav",
-                data=merged_wav,
-                size=len(merged_wav),
-                thought_signature=last_thought_sig,
-            )
-        )
-    return result
-
-
-def _merge_audio_candidate_parts(parts: list[CandidatePart]) -> list[CandidatePart]:
-    if not parts:
-        return []
-    result: list[CandidatePart] = []
-    pending_pcm: list[bytes] = []
-    pending_kind = ""
-    pending_thought = False
-    pending_sig = ""
-    pending_payload: dict[str, object] | None = None
-
-    def _flush() -> None:
-        nonlocal \
-            pending_pcm, \
-            pending_kind, \
-            pending_thought, \
-            pending_sig, \
-            pending_payload
-        if not pending_pcm:
-            return
-        merged_wav = pcm_to_wav(b"".join(pending_pcm), sample_rate=24000)
-        img = GeneratedImage(
-            mime="audio/wav",
-            data=merged_wav,
-            size=len(merged_wav),
-            thought_signature=pending_sig,
-        )
-        result.append(
-            CandidatePart(
-                kind=pending_kind,
-                thought=pending_thought,
-                thought_signature=pending_sig,
-                image=img,
-                payload=pending_payload,
-            )
-        )
-        pending_pcm = []
-        pending_kind = ""
-        pending_thought = False
-        pending_sig = ""
-        pending_payload = None
-
-    for part in parts:
-        if (
-            part.kind in ("image", "reasoning_image")
-            and part.image is not None
-            and _is_pcm_or_wav_audio(part.image.mime)
-        ):
-            if pending_pcm and pending_kind != part.kind:
-                _flush()
-            pcm = (
-                part.image.data[44:]
-                if part.image.data.startswith(b"RIFF")
-                else part.image.data
-            )
-            pending_kind = part.kind
-            pending_thought = part.thought
-            pending_pcm.append(pcm)
-            if part.thought_signature:
-                pending_sig = part.thought_signature
-            elif part.image.thought_signature:
-                pending_sig = part.image.thought_signature
-            if part.payload is not None:
-                pending_payload = part.payload
-            continue
-        _flush()
-        result.append(part)
-    _flush()
-    return result
 
 
 def _looks_like_response_chunk(value: object) -> bool:
@@ -337,22 +173,6 @@ def _iter_response_chunks(outer: object) -> list[list[object]]:
         return [outer]
 
     return []
-
-
-def _coerce_int(value: object) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped and (
-            stripped.isdigit() or (stripped[0] in "+-" and stripped[1:].isdigit())
-        ):
-            return int(stripped)
-    return None
 
 
 class ResponsePart:
@@ -493,13 +313,9 @@ def parse_response_part(raw_part: object) -> ResponsePart:
     if not isinstance(raw_part, list):
         return ResponsePart()
 
-    # A content block [parts, role] or nested list is not a part.
     if len(raw_part) > 0 and isinstance(raw_part[0], list):
         return ResponsePart()
 
-    # Guard against role name in 2-element structure where index 1 is role.
-    # Only treat as a content block when index 0 is a parts list or role name;
-    # `[None, "model"]` is a valid text part whose text happens to be "model".
     if (
         len(raw_part) == 2
         and isinstance(raw_part[1], str)
@@ -649,11 +465,6 @@ def _coerce_wire_payload(
 def _coerce_structural_payload(
     raw_value: object, payload_type: str
 ) -> dict[str, object] | None:
-    """Only accept structured (list/dict) payloads for functionCall/functionResponse.
-
-    Index 10 is shared with WIRE_PART_THOUGHT_FLAG_INDEX (boolean True); scalar flags
-    at index 10/11 must not be misinterpreted as function calls or responses.
-    """
     if not isinstance(raw_value, (list, dict)):
         return None
     return _coerce_wire_payload(raw_value, payload_type)
@@ -671,7 +482,6 @@ def _decode_wire_struct(raw_struct: object) -> dict[str, object]:
     if not isinstance(raw_struct, list) or not raw_struct:
         return {}
 
-    # Single unboxed key-value pair [key, wire_value]
     if len(raw_struct) >= 2 and isinstance(raw_struct[0], str):
         return {raw_struct[0]: _decode_wire_value(raw_struct[1])}
     entries: list[object] = raw_struct
@@ -737,27 +547,27 @@ def _decode_wire_value(value: object) -> object:
 def parse_usage_metadata(raw_usage: object) -> dict[str, object]:
     if not isinstance(raw_usage, list):
         return {}
-    prompt_tokens = _coerce_int(
+    prompt_tokens = coerce_int(
         raw_usage[WIRE_USAGE_PROMPT_TOKENS]
         if len(raw_usage) > WIRE_USAGE_PROMPT_TOKENS
         else None
     )
-    visible_completion_tokens = _coerce_int(
+    visible_completion_tokens = coerce_int(
         raw_usage[WIRE_USAGE_VISIBLE_COMPLETION]
         if len(raw_usage) > WIRE_USAGE_VISIBLE_COMPLETION
         else None
     )
-    total_tokens = _coerce_int(
+    total_tokens = coerce_int(
         raw_usage[WIRE_USAGE_TOTAL_TOKENS]
         if len(raw_usage) > WIRE_USAGE_TOTAL_TOKENS
         else None
     )
-    cached_tokens = _coerce_int(
+    cached_tokens = coerce_int(
         raw_usage[WIRE_USAGE_CACHED_TOKENS]
         if len(raw_usage) > WIRE_USAGE_CACHED_TOKENS
         else None
     )
-    reasoning_tokens = _coerce_int(
+    reasoning_tokens = coerce_int(
         raw_usage[WIRE_USAGE_REASONING_TOKENS]
         if len(raw_usage) > WIRE_USAGE_REASONING_TOKENS
         else None
@@ -1094,11 +904,10 @@ def parse_response_chunk(chunk: object) -> Candidate:
         ):
             candidate.continuation_token = raw_candidate[8]
 
-    # Parse PromptFeedback (chunk[1]: [blockReason, safetyRatings, blockReasonMessage])
     if len(chunk) > WIRE_CHUNK_PROMPT_FEEDBACK_INDEX:
         fb = chunk[WIRE_CHUNK_PROMPT_FEEDBACK_INDEX]
         if isinstance(fb, list):
-            block_code = _coerce_int(fb[0]) if len(fb) > 0 else None
+            block_code = coerce_int(fb[0]) if len(fb) > 0 else None
             if block_code is not None and candidate.finish_reason in (None, 0):
                 candidate.finish_reason = _PROMPT_BLOCK_TO_FINISH_REASON.get(
                     block_code, block_code
@@ -1188,197 +997,13 @@ def parse_text_output(raw: str) -> ModelOutput:
             merged.safety_ratings = parsed.safety_ratings
         if parsed.continuation_token:
             merged.continuation_token = parsed.continuation_token
-    merged.parts = _merge_audio_candidate_parts(merged.parts)
+    merged.parts = merge_audio_candidate_parts(merged.parts)
     merged.images = merge_audio_images(merged.images)
     merged.reasoning_images = merge_audio_images(merged.reasoning_images)
     output.candidates = [merged]
     if merged.continuation_token:
         output.continuation_token = merged.continuation_token
     return output
-
-
-def _parse_auxiliary_rpc_array(raw_text: str, rpc_name: str) -> list[object]:
-    """读取辅助 RPC 的完整 JSON 数组，并保留标准 XSSI 前缀支持。"""
-    payload = raw_text.strip()
-    if payload.startswith(")]}'"):
-        payload = payload[4:].lstrip()
-    try:
-        outer: object = json.loads(payload)
-    except json.JSONDecodeError:
-        raise TransportError(f"{rpc_name} 返回不可解析的 JSON。") from None
-    if not isinstance(outer, list):
-        raise TransportError(f"{rpc_name} 响应顶层不是数组。")
-    return outer
-
-
-def parse_decision_response(raw_text: str) -> dict[str, object]:
-    """Parse MakerSuiteService/CreateDecision JSPB response into Decisions API JSON."""
-    outer = _parse_auxiliary_rpc_array(raw_text, "CreateDecision")
-    if any(value is not None and not isinstance(value, list) for value in outer[:2]):
-        raise TransportError("CreateDecision 响应顶层字段不是数组。")
-    answers: dict[str, dict[str, object]] = {}
-    raw_answers = outer[0] if len(outer) > 0 and isinstance(outer[0], list) else []
-    for entry in raw_answers:
-        if (
-            not isinstance(entry, list)
-            or len(entry) < 2
-            or not isinstance(entry[0], str)
-        ):
-            continue
-        q_key = entry[0]
-        ans = entry[1]
-        if not isinstance(ans, list):
-            continue
-        raw_conf = (
-            ans[DecisionAnswerIndex.CONFIDENCE]
-            if len(ans) > DecisionAnswerIndex.CONFIDENCE
-            else None
-        )
-        confidence = (
-            float(raw_conf)
-            if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool)
-            else 0.0
-        )
-
-        noul_detail = (
-            ans[DecisionAnswerIndex.NOUL_DETAIL]
-            if len(ans) > DecisionAnswerIndex.NOUL_DETAIL
-            else None
-        )
-        choice_detail = (
-            ans[DecisionAnswerIndex.CHOICE_DETAIL]
-            if len(ans) > DecisionAnswerIndex.CHOICE_DETAIL
-            else None
-        )
-        score_detail = (
-            ans[DecisionAnswerIndex.SCORE_DETAIL]
-            if len(ans) > DecisionAnswerIndex.SCORE_DETAIL
-            else None
-        )
-
-        if isinstance(noul_detail, list) and len(noul_detail) >= 2:
-            raw_noul = noul_detail[1]
-            noul_prob = (
-                float(raw_noul)
-                if isinstance(raw_noul, (int, float)) and not isinstance(raw_noul, bool)
-                else confidence
-            )
-            answers[q_key] = {
-                "type": "noul",
-                "noul": noul_prob,
-                "confidence": confidence,
-            }
-        elif isinstance(choice_detail, list) and len(choice_detail) >= 2:
-            top_choice = str(choice_detail[0]) if choice_detail[0] is not None else ""
-            probs: dict[str, float] = {}
-            if isinstance(choice_detail[1], list):
-                for pair in choice_detail[1]:
-                    if (
-                        isinstance(pair, list)
-                        and len(pair) >= 2
-                        and isinstance(pair[1], (int, float))
-                    ):
-                        probs[str(pair[0])] = float(pair[1])
-            answers[q_key] = {
-                "type": "choice",
-                "choice": top_choice,
-                "probabilities": probs,
-                "confidence": confidence,
-            }
-        elif isinstance(score_detail, list) and len(score_detail) >= 1:
-            raw_score = score_detail[0]
-            score_val = (
-                float(raw_score)
-                if isinstance(raw_score, (int, float))
-                and not isinstance(raw_score, bool)
-                else 0.0
-            )
-            probs = {}
-            if len(score_detail) > 3 and isinstance(score_detail[3], list):
-                for pair in score_detail[3]:
-                    if (
-                        isinstance(pair, list)
-                        and len(pair) >= 2
-                        and isinstance(pair[1], (int, float))
-                    ):
-                        probs[str(pair[0])] = float(pair[1])
-            legend: dict[str, str] = {}
-            if len(score_detail) > 4 and isinstance(score_detail[4], list):
-                for pair in score_detail[4]:
-                    if isinstance(pair, list) and len(pair) >= 2:
-                        legend[str(pair[0])] = str(pair[1])
-            answers[q_key] = {
-                "type": "score",
-                "score": score_val,
-                "legend": legend,
-                "probabilities": probs,
-                "confidence": confidence,
-            }
-
-    usage_raw = outer[1] if len(outer) > 1 and isinstance(outer[1], list) else []
-    total_in = _coerce_int(usage_raw[0] if len(usage_raw) > 0 else None) or 0
-    total_tok = _coerce_int(usage_raw[9] if len(usage_raw) > 9 else None)
-    if total_tok is None:
-        total_tok = total_in
-    by_modality: list[dict[str, object]] = []
-    if len(usage_raw) > 1 and isinstance(usage_raw[1], list):
-        for mod_entry in usage_raw[1]:
-            if isinstance(mod_entry, list) and len(mod_entry) >= 2:
-                mod_code = _coerce_int(mod_entry[0])
-                mod_tokens = _coerce_int(mod_entry[1]) or 0
-                mod_name = DECISION_USAGE_MODALITY_NAMES.get(
-                    mod_code or 0, f"unknown_{mod_code}"
-                )
-                by_modality.append({"modality": mod_name, "tokens": mod_tokens})
-
-    return {
-        "answers": answers,
-        "usage": {
-            "total_input_tokens": total_in,
-            "input_tokens_by_modality": by_modality,
-            "total_output_tokens": 0,
-            "total_tokens": total_tok,
-        },
-    }
-
-
-def parse_count_tokens_response(
-    raw_text: str, *, has_system_instruction: bool = False
-) -> dict[str, object]:
-    """Parse MakerSuiteService/CountTokens JSPB response."""
-    outer = _parse_auxiliary_rpc_array(raw_text, "CountTokens")
-    raw_total = outer[0] if outer else None
-    total = _coerce_int(raw_total)
-    if raw_total is not None and total is None:
-        raise TransportError("CountTokens 响应 token 总数不是整数。")
-    raw_total_tokens = total or 0
-    if has_system_instruction:
-        raw_total_tokens = max(0, raw_total_tokens - 1)
-    result: dict[str, object] = {"totalTokens": raw_total_tokens}
-    cached = _coerce_int(outer[3] if len(outer) > 3 else None)
-    if cached is not None:
-        result["cachedContentTokenCount"] = cached
-    modality_map = {1: "TEXT", 2: "IMAGE", 3: "AUDIO", 4: "VIDEO", 5: "DOCUMENT"}
-    if len(outer) > 5 and isinstance(outer[5], list):
-        details: list[dict[str, object]] = []
-        for entry in outer[5]:
-            if isinstance(entry, list) and len(entry) >= 2:
-                m_code = _coerce_int(entry[0])
-                t_cnt = _coerce_int(entry[1])
-                if m_code is not None and t_cnt is not None:
-                    if has_system_instruction and m_code == 1:
-                        t_cnt = max(0, t_cnt - 1)
-                    details.append(
-                        {
-                            "modality": modality_map.get(
-                                m_code, "MODALITY_UNSPECIFIED"
-                            ),
-                            "tokenCount": t_cnt,
-                        }
-                    )
-        if details:
-            result["promptTokensDetails"] = details
-    return result
 
 
 __all__ = [
@@ -1414,8 +1039,6 @@ __all__ = [
     "is_terminal_wire_finish_reason",
     "is_upstream_policy_block_text",
     "parse_chunk_usage",
-    "parse_count_tokens_response",
-    "parse_decision_response",
     "parse_response_chunk",
     "parse_response_part",
     "parse_text_output",

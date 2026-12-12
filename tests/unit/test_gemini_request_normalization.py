@@ -402,9 +402,7 @@ model_defaults:
 """
     )
     monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(config_path))
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        invalidate_config_cache,
-    )
+    from aistudio_api.infrastructure.config import invalidate_config_cache
 
     invalidate_config_cache()
 
@@ -445,9 +443,7 @@ model_defaults:
 """
     )
     monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(config_path))
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        invalidate_config_cache,
-    )
+    from aistudio_api.infrastructure.config import invalidate_config_cache
 
     invalidate_config_cache()
 
@@ -561,7 +557,7 @@ def test_normalize_gemini_request_supports_snake_case_function_declarations():
 
 def test_encode_schema_to_wire_lossless_metadata():
     """Verify encode_schema_to_wire preserves description, enum, format, nullable, anyOf, default, constraints."""
-    from aistudio_api.application.chat_service import encode_schema_to_wire
+    from aistudio_api.infrastructure.gateway.schema_encoder import encode_schema_to_wire
 
     schema = {
         "type": "object",
@@ -919,9 +915,7 @@ def test_normalize_gemini_request_enforces_gemini4_thinking_and_cached_content_a
 ):
     from pydantic import ValidationError
 
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        invalidate_config_cache,
-    )
+    from aistudio_api.infrastructure.config import invalidate_config_cache
 
     for bad_tc in (
         {"thinkingLevel": "MINIMAL"},

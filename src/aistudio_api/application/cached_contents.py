@@ -8,8 +8,6 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from fastapi import HTTPException
-
 from aistudio_api.api.schemas import (
     GeminiContent,
     GeminiGenerateContentRequest,
@@ -27,14 +25,10 @@ def _parse_ttl_seconds(ttl: str | None) -> float:
         return DEFAULT_CACHE_TTL_SECONDS
     m = _DURATION_RE.match(ttl.strip())
     if not m:
-        raise HTTPException(
-            400, detail={"message": f"Invalid ttl duration: {ttl!r}", "type": "bad_request"}
-        )
+        raise ValueError(f"Invalid ttl duration: {ttl!r}")
     secs = float(m.group(1))
     if secs <= 0:
-        raise HTTPException(
-            400, detail={"message": "ttl must be positive", "type": "bad_request"}
-        )
+        raise ValueError("ttl must be positive")
     return min(secs, MAX_CACHE_TTL_SECONDS)
 
 
@@ -45,21 +39,9 @@ def _parse_expire_time(expire_time: str | None, ttl: str | None) -> float:
             dt = datetime.fromisoformat(expire_time.replace("Z", "+00:00"))
             ts = dt.timestamp()
         except ValueError as exc:
-            raise HTTPException(
-                400,
-                detail={
-                    "message": f"Invalid expireTime: {expire_time!r}",
-                    "type": "bad_request",
-                },
-            ) from exc
+            raise ValueError(f"Invalid expireTime: {expire_time!r}") from exc
         if ts <= now:
-            raise HTTPException(
-                400,
-                detail={
-                    "message": "expireTime must be in the future",
-                    "type": "bad_request",
-                },
-            )
+            raise ValueError("expireTime must be in the future")
         return min(ts, now + MAX_CACHE_TTL_SECONDS)
     return now + _parse_ttl_seconds(ttl)
 
@@ -185,12 +167,8 @@ class CachedContentStore:
             return req, None
         entry = self.get(req.cachedContent)
         if entry is None:
-            raise HTTPException(
-                404,
-                detail={
-                    "message": f"CachedContent '{req.cachedContent}' not found or expired.",
-                    "type": "not_found",
-                },
+            raise LookupError(
+                f"CachedContent '{req.cachedContent}' not found or expired."
             )
         cached_contents = [GeminiContent.model_validate(c) for c in entry.contents]
         merged_contents = cached_contents + list(req.contents)

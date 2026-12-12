@@ -305,6 +305,25 @@ export const useAccountsStore = defineStore('accounts', () => {
       return null
     }
   }
+
+  async function rotateAccountCookies(id: string) {
+    const toast = useToastStore()
+    try {
+      const res = await accountsApi.rotateCookies(id)
+      if (res.ok) {
+        const updatedCount = res.updated?.length || 0
+        toast.success(updatedCount > 0 ? `Cookie 续期完成，已更新 ${updatedCount} 项` : 'Cookie 探活正常，无需轮换')
+      } else {
+        toast.error(res.error || `Cookie 续期失败 (status=${res.status})`)
+      }
+      await fetchAll()
+      return res
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Cookie 续期失败'
+      toast.error(msg)
+      return null
+    }
+  }
   return {
     accounts,
     activeAccount,
@@ -325,6 +344,7 @@ export const useAccountsStore = defineStore('accounts', () => {
     detectAccountEmail,
     detectAccountTier,
     updateAccountTier,
+    rotateAccountCookies,
     presets,
     groups,
     applyingPresetId,

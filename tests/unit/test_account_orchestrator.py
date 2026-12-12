@@ -387,7 +387,7 @@ async def test_auth_403_five_stage_retry_mechanism():
 
     # 尝试 5 (第 5 次 403): 切号
     with patch(
-        "aistudio_api.application.api_service_gemini.try_switch_account",
+        "aistudio_api.application.account_orchestrator.try_switch_account",
         new_callable=AsyncMock,
     ) as mock_switch:
         mock_switch.return_value = True
@@ -735,9 +735,7 @@ async def test_all_accounts_rate_limited_returns_429_and_keeps_session(
 @pytest.mark.asyncio
 async def test_round_robin_strategy_rotates_accounts_per_request(tmp_path, monkeypatch):
     """round_robin 策略下每次初始请求应均衡轮转可用账号，而非死守当前账号。"""
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        invalidate_config_cache,
-    )
+    from aistudio_api.infrastructure.config import invalidate_config_cache
 
     cfg = tmp_path / "rr_cfg.yaml"
     cfg.write_text("rotator:\n  strategy: round_robin\n", encoding="utf-8")
@@ -768,9 +766,7 @@ async def test_sticky_strategy_rotates_when_stickiness_threshold_exceeded(
     tmp_path, monkeypatch
 ):
     """sticky 策略在当前账号达到 stickiness_threshold 后应自动轮转至更空闲账号。"""
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        invalidate_config_cache,
-    )
+    from aistudio_api.infrastructure.config import invalidate_config_cache
 
     cfg = tmp_path / "sticky_thresh_cfg.yaml"
     cfg.write_text(

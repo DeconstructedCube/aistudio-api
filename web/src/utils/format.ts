@@ -68,3 +68,13 @@ export function formatDurationMs(ms?: number | null): string {
   if (ms < 1000) return `${Math.round(ms)}ms`
   return `${(ms / 1000).toFixed(ms >= 10000 ? 1 : 2)}s`
 }
+
+export function formatRateLimitTag(dimension?: string | null, unit?: string | null): string {
+  const d = (dimension || '').toLowerCase()
+  const u = (unit || '').toLowerCase()
+  if (d === 'token') return u === 'day' ? 'TPD' : 'TPM'
+  if (d === 'request') return u === 'day' ? 'RPD' : 'RPM'
+  if (u === 'day') return '日限额'
+  if (u === 'minute') return '分限额'
+  return ''
+}

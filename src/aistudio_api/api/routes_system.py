@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
 import time
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import yaml
@@ -13,14 +11,23 @@ from pydantic import BaseModel
 
 from aistudio_api.api.dependencies import get_runtime_state
 from aistudio_api.api.response_models import (
+    AccountBreakdownItem,
     HealthResponse,
     ModelStatsResponse,
     StatsResponse,
     StatsTotalsResponse,
 )
-from aistudio_api.infrastructure.gateway.model_defaults import (
-    _resolve_config_path,
-    invalidate_config_cache,
+from aistudio_api.infrastructure.config import (
+    add_configured_api_key,
+    delete_configured_api_key,
+    get_configured_api_key_items,
+    get_configured_logging_settings,
+    get_configured_rotator_settings,
+    get_default_config_sections,
+    read_raw_yaml_text,
+    save_raw_yaml_text,
+    update_configured_api_key_name,
+    update_configured_logging_settings,
 )
 from aistudio_api.infrastructure.utils.logger import get_logger
 
@@ -38,10 +45,10 @@ def health_response() -> HealthResponse:
 
 
 def stats_response() -> StatsResponse:
-    from aistudio_api.api.response_models import AccountBreakdownItem
     from aistudio_api.api.state import runtime_state
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        resolve_tier_quota_limits,
+    from aistudio_api.application.account_rotator import (
+        AccountRotator,
+        get_pacific_date_key,
     )
 
     stats = dict(runtime_state.model_stats)
@@ -62,70 +69,62 @@ def stats_response() -> StatsResponse:
     )
 
     models = {}
+    now = time.time()
+    current_la = get_pacific_date_key(now)
     for name, s in stats.items():
         clean_m = name.removeprefix("models/").lower()
         breakdown: list[AccountBreakdownItem] = []
 
         if rotator:
-            from aistudio_api.application.account_rotator import get_pacific_date_key
-
-            current_la = get_pacific_date_key()
             for acc in accounts_list:
                 st = rotator.get_account_stats(acc.id)
-                if st:
-                    st._check_date_reset(current_la)
-                    if clean_m in st.daily_models:
-                        m_daily = st.daily_models[clean_m]
-                        limits = resolve_tier_quota_limits(acc.tier, clean_m)
-                        quota = limits.daily_limit
-                        token_quota = limits.daily_token_limit
-                        req_pct = round((m_daily.requests / max(1, quota)) * 100, 1)
-                        tok_pct = (
-                            round((m_daily.total_tokens / token_quota) * 100, 1)
-                            if token_quota and token_quota > 0
-                            else 0.0
-                        )
-                        used_pct = max(req_pct, tok_pct)
-                        cd_rem = (
-                            max(0, int(m_daily.cooldown_until - time.time()))
-                            if m_daily.cooldown_until > time.time()
-                            else 0
-                        )
-                        breakdown.append(
-                            AccountBreakdownItem(
-                                account_id=acc.id,
-                                name=acc.name,
-                                auth_user=acc.auth_user,
-                                email=acc.email,
-                                tier=acc.tier,
-                                group=acc.group,
-                                enabled=acc.enabled,
-                                today_requests=m_daily.requests,
-                                today_success=m_daily.success,
-                                today_rate_limited=m_daily.rate_limited,
-                                today_tokens=m_daily.total_tokens,
-                                today_reasoning_tokens=m_daily.reasoning_tokens,
-                                configured_quota=quota,
-                                configured_token_quota=token_quota,
-                                quota_used_percent=used_pct,
-                                token_quota_used_percent=tok_pct,
-                                is_available=acc.enabled
-                                and cd_rem == 0
-                                and not st.session_expired,
-                                cooldown_remaining=cd_rem,
-                                cooldown_until=(
-                                    datetime.fromtimestamp(
-                                        m_daily.cooldown_until, tz=UTC
-                                    ).isoformat()
-                                    if cd_rem > 0
-                                    else None
-                                ),
-                                last_limit_unit=m_daily.last_limit_unit,
-                                last_limit_dimension=m_daily.last_limit_dimension,
-                                last_limit_value=m_daily.last_limit_value,
-                                last_limit_reason=m_daily.last_limit_reason,
-                            )
-                        )
+                if not st:
+                    continue
+                st._check_date_reset(current_la)
+                if clean_m not in st.daily_models:
+                    continue
+                m_daily = st.daily_models[clean_m]
+                metrics = AccountRotator.build_model_quota_metrics(
+                    acc.tier, clean_m, m_daily, now=now
+                )
+                cd_rem = int(str(metrics["cooldown_remaining"]))
+                raw_cd_until = metrics["cooldown_until"]
+                raw_tok_quota = metrics["configured_token_quota"]
+                breakdown.append(
+                    AccountBreakdownItem(
+                        account_id=acc.id,
+                        name=acc.name,
+                        auth_user=acc.auth_user,
+                        email=acc.email,
+                        tier=acc.tier,
+                        group=acc.group,
+                        enabled=acc.enabled,
+                        today_requests=m_daily.requests,
+                        today_success=m_daily.success,
+                        today_rate_limited=m_daily.rate_limited,
+                        today_tokens=m_daily.total_tokens,
+                        today_reasoning_tokens=m_daily.reasoning_tokens,
+                        configured_quota=int(str(metrics["configured_quota"])),
+                        configured_token_quota=int(str(raw_tok_quota))
+                        if raw_tok_quota is not None
+                        else None,
+                        quota_used_percent=float(str(metrics["quota_used_percent"])),
+                        token_quota_used_percent=float(
+                            str(metrics["token_quota_used_percent"])
+                        ),
+                        is_available=acc.enabled
+                        and cd_rem == 0
+                        and not st.session_expired,
+                        cooldown_remaining=cd_rem,
+                        cooldown_until=str(raw_cd_until)
+                        if raw_cd_until is not None
+                        else None,
+                        last_limit_unit=m_daily.last_limit_unit,
+                        last_limit_dimension=m_daily.last_limit_dimension,
+                        last_limit_value=m_daily.last_limit_value,
+                        last_limit_reason=m_daily.last_limit_reason,
+                    )
+                )
 
         models[name] = ModelStatsResponse(
             requests=s.requests,
@@ -198,10 +197,6 @@ async def get_rotation_status(
     runtime_state: RuntimeState = Depends(get_runtime_state),
 ) -> dict[str, object]:
     """获取账号黏性调度与配额状态。"""
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        get_configured_rotator_settings,
-    )
-
     strategy = (
         str(get_configured_rotator_settings().get("strategy") or "sticky")
         .strip()
@@ -336,11 +331,7 @@ async def get_system_config() -> dict[str, object]:
         is_dump_to_file_enabled,
     )
 
-    config_yaml_path = _resolve_config_path(None)
-    yaml_content = ""
-    if config_yaml_path.exists():
-        with contextlib.suppress(Exception):
-            yaml_content = config_yaml_path.read_text(encoding="utf-8")
+    yaml_content = read_raw_yaml_text()
     from aistudio_api.infrastructure.waa.daemon import (
         get_signer_process,
         is_signer_binary_ready,
@@ -366,71 +357,50 @@ async def get_system_config() -> dict[str, object]:
 @protected_router.get("/config/defaults")
 async def get_system_config_defaults() -> dict[str, object]:
     """获取系统内置推荐默认配置（订阅额度、付费准入规则、调度策略、模型规则）。"""
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        get_default_config_sections,
-    )
-
     return get_default_config_sections()
 
 
 @protected_router.put("/config/yaml")
 async def update_config_yaml(req: ConfigYamlUpdateRequest) -> dict[str, object]:
     """更新 config.yaml 文件内容并热重载默认配置。"""
-
     try:
-        parsed = yaml.safe_load(req.yaml_content)
-        if parsed is not None and not isinstance(parsed, dict):
-            raise HTTPException(400, detail="YAML 顶层必须为字典结构")
+        parsed = save_raw_yaml_text(req.yaml_content)
     except yaml.YAMLError as e:
         raise HTTPException(400, detail=f"YAML 语法格式错误: {e}") from e
-    if isinstance(parsed, dict):
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            validate_config_sections,
-        )
-
-        try:
-            validate_config_sections(parsed)
-        except ValueError as e:
-            raise HTTPException(400, detail=f"配置校验失败: {e}") from e
-    config_yaml_path = _resolve_config_path(None)
-    try:
-        from aistudio_api.infrastructure.utils.common import atomic_write_text
-
-        atomic_write_text(config_yaml_path, req.yaml_content)
-        invalidate_config_cache()
-        if isinstance(parsed, dict):
-            from aistudio_api.infrastructure.gateway.model_defaults import (
-                get_configured_logging_settings,
-            )
-            from aistudio_api.infrastructure.utils.logger import (
-                set_dump_dir,
-                set_dump_requests,
-                set_dump_to_file,
-                set_log_level,
-            )
-
-            log_cfg = get_configured_logging_settings()
-            raw_logging = (
-                parsed["logging"] if isinstance(parsed.get("logging"), dict) else {}
-            )
-            set_log_level(str(log_cfg.get("level", "INFO")))
-            set_dump_requests(
-                bool(raw_logging["dump_requests"])
-                if "dump_requests" in raw_logging
-                else None
-            )
-            set_dump_to_file(
-                bool(raw_logging["dump_to_file"])
-                if "dump_to_file" in raw_logging
-                else None
-            )
-            set_dump_dir(
-                str(raw_logging["dump_dir"]) if "dump_dir" in raw_logging else None
-            )
-        logger.info("已更新并重载 config.yaml")
-        return {"ok": True, "message": "配置已保存并重载"}
+    except ValueError as e:
+        raise HTTPException(400, detail=f"配置校验失败: {e}") from e
     except Exception as e:
         raise HTTPException(500, detail=f"写入配置文件失败: {e}") from e
+
+    if isinstance(parsed, dict):
+        from aistudio_api.infrastructure.utils.logger import (
+            set_dump_dir,
+            set_dump_requests,
+            set_dump_to_file,
+            set_log_level,
+        )
+
+        log_cfg = get_configured_logging_settings()
+        raw_logging_val = parsed.get("logging")
+        raw_logging: dict[object, object] = (
+            raw_logging_val if isinstance(raw_logging_val, dict) else {}
+        )
+        set_log_level(str(log_cfg.get("level", "INFO")))
+        set_dump_requests(
+            bool(raw_logging["dump_requests"])
+            if "dump_requests" in raw_logging
+            else None
+        )
+        set_dump_to_file(
+            bool(raw_logging["dump_to_file"])
+            if "dump_to_file" in raw_logging
+            else None
+        )
+        set_dump_dir(
+            str(raw_logging["dump_dir"]) if "dump_dir" in raw_logging else None
+        )
+    logger.info("已更新并重载 config.yaml")
+    return {"ok": True, "message": "配置已保存并重载"}
 
 
 class LoggingConfigRequest(BaseModel):
@@ -443,9 +413,6 @@ class LoggingConfigRequest(BaseModel):
 @protected_router.put("/config/logging")
 async def update_logging_config(req: LoggingConfigRequest) -> dict[str, object]:
     """更新系统日志级别与请求转储配置，并持久化到 config.yaml。"""
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        update_configured_logging_settings,
-    )
     from aistudio_api.infrastructure.utils.logger import (
         get_dump_dir,
         get_log_level,
@@ -511,10 +478,6 @@ class UpdateApiKeyRequest(BaseModel):
 @protected_router.get("/api-keys", response_model=list[ApiKeyItemModel])
 async def list_api_keys() -> list[ApiKeyItemModel]:
     """获取 config.yaml 中配置的 API Keys 列表。"""
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        get_configured_api_key_items,
-    )
-
     items = get_configured_api_key_items()
     return [
         ApiKeyItemModel(
@@ -529,101 +492,25 @@ async def list_api_keys() -> list[ApiKeyItemModel]:
 @protected_router.post("/api-keys", response_model=ApiKeyItemModel)
 async def create_api_key(req: CreateApiKeyRequest) -> ApiKeyItemModel:
     """在 config.yaml 中添加新的 API Key。"""
-    import secrets
-    from datetime import UTC, datetime
-
-    new_key = (
-        req.key.strip()
-        if req.key and req.key.strip()
-        else f"sk-aistudio-{secrets.token_hex(16)}"
+    try:
+        created = add_configured_api_key(name=req.name, key=req.key)
+    except ValueError as e:
+        raise HTTPException(409, detail=str(e)) from e
+    logger.info(
+        "创建 API Key: 备注=%s, 前缀=%s", created["name"], created["key"][:8] + "..."
     )
-    created_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
-    name = req.name.strip() if req.name.strip() else "API Key"
-
-    config_path = _resolve_config_path(None)
-    content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    parsed = yaml.safe_load(content) or {}
-    if not isinstance(parsed, dict):
-        parsed = {}
-
-    raw_keys = parsed.get("api_keys")
-    new_list: list[dict[str, str]] = []
-    if isinstance(raw_keys, list):
-        for item in raw_keys:
-            if isinstance(item, dict):
-                existing_key = str(item.get("key") or "").strip()
-                if existing_key == new_key:
-                    raise HTTPException(409, detail="该 API Key 已存在")
-                new_list.append(
-                    {
-                        "name": str(item.get("name") or "API Key"),
-                        "key": existing_key,
-                        "created_at": str(item.get("created_at") or ""),
-                    }
-                )
-            elif isinstance(item, str) and item.strip():
-                existing_key = item.strip()
-                if existing_key == new_key:
-                    raise HTTPException(409, detail="该 API Key 已存在")
-                new_list.append(
-                    {"name": "API Key", "key": existing_key, "created_at": ""}
-                )
-
-    new_list.append({"name": name, "key": new_key, "created_at": created_at})
-    parsed["api_keys"] = new_list
-
-    from aistudio_api.infrastructure.utils.common import atomic_write_text
-
-    atomic_write_text(
-        config_path,
-        yaml.dump(parsed, allow_unicode=True, sort_keys=False),
+    return ApiKeyItemModel(
+        name=created["name"],
+        key=created["key"],
+        created_at=created["created_at"] or None,
     )
-    invalidate_config_cache()
-    logger.info("创建 API Key: 备注=%s, 前缀=%s", name, new_key[:8] + "...")
-    return ApiKeyItemModel(name=name, key=new_key, created_at=created_at)
 
 
 @protected_router.delete("/api-keys/{key_value:path}")
 async def delete_api_key(key_value: str) -> dict[str, bool]:
     """在 config.yaml 中删除指定 API Key。"""
-
-    config_path = _resolve_config_path(None)
-    content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    parsed = yaml.safe_load(content) or {}
-    if not isinstance(parsed, dict):
-        raise HTTPException(404, detail="未找到 API Key")
-
-    raw_keys = parsed.get("api_keys")
-    new_list: list[dict[str, str]] = []
-    found = False
-    if isinstance(raw_keys, list):
-        for item in raw_keys:
-            item_key = str(item.get("key") if isinstance(item, dict) else item).strip()
-            if item_key == key_value:
-                found = True
-                continue
-            if isinstance(item, dict):
-                new_list.append(
-                    {
-                        "name": str(item.get("name") or "API Key"),
-                        "key": item_key,
-                        "created_at": str(item.get("created_at") or ""),
-                    }
-                )
-            elif item_key:
-                new_list.append({"name": "API Key", "key": item_key, "created_at": ""})
-
-    if not found:
+    if not delete_configured_api_key(key_value):
         raise HTTPException(404, detail="未找到该 API Key")
-
-    parsed["api_keys"] = new_list
-    from aistudio_api.infrastructure.utils.common import atomic_write_text
-
-    atomic_write_text(
-        config_path,
-        yaml.dump(parsed, allow_unicode=True, sort_keys=False),
-    )
-    invalidate_config_cache()
     logger.info("删除 API Key: 前缀=%s", key_value[:8] + "...")
     return {"ok": True}
 
@@ -633,48 +520,16 @@ async def update_api_key_name(
     key_value: str, req: UpdateApiKeyRequest
 ) -> ApiKeyItemModel:
     """在 config.yaml 中更新指定 API Key 的备注名。"""
-
-    config_path = _resolve_config_path(None)
-    content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    parsed = yaml.safe_load(content) or {}
-    if not isinstance(parsed, dict):
-        raise HTTPException(404, detail="未找到 API Key")
-
-    raw_keys = parsed.get("api_keys")
-    new_list: list[dict[str, str]] = []
-    updated_item: ApiKeyItemModel | None = None
-    new_name = req.name.strip() if req.name.strip() else "API Key"
-
-    if isinstance(raw_keys, list):
-        for item in raw_keys:
-            item_key = str(item.get("key") if isinstance(item, dict) else item).strip()
-            created = str(item.get("created_at") if isinstance(item, dict) else "")
-            if item_key == key_value:
-                updated_item = ApiKeyItemModel(
-                    name=new_name, key=item_key, created_at=created or None
-                )
-                new_list.append(
-                    {"name": new_name, "key": item_key, "created_at": created}
-                )
-            else:
-                name_val = str(
-                    item.get("name") if isinstance(item, dict) else "API Key"
-                )
-                new_list.append(
-                    {"name": name_val, "key": item_key, "created_at": created}
-                )
-
-    if not updated_item:
+    updated = update_configured_api_key_name(key_value, req.name)
+    if updated is None:
         raise HTTPException(404, detail="未找到该 API Key")
-
-    parsed["api_keys"] = new_list
-    from aistudio_api.infrastructure.utils.common import atomic_write_text
-
-    atomic_write_text(
-        config_path,
-        yaml.dump(parsed, allow_unicode=True, sort_keys=False),
+    logger.info(
+        "更新 API Key 备注: 前缀=%s, 备注=%s",
+        key_value[:8] + "...",
+        updated["name"],
     )
-    invalidate_config_cache()
-    logger.info("更新 API Key 备注: 前缀=%s, 备注=%s", key_value[:8] + "...", new_name)
-
-    return updated_item
+    return ApiKeyItemModel(
+        name=updated["name"],
+        key=updated["key"],
+        created_at=updated["created_at"] or None,
+    )

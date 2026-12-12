@@ -1,29 +1,28 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { systemApi } from '@/api/system.ts'
-import type { CallRecordItem, CallRecordsResponse } from '@/types/system.ts'
+import type { CallRecordsResponse } from '@/types/system.ts'
+import { useConfirm } from '@/composables/useConfirm.ts'
 import { usePolling } from '@/composables/usePolling.ts'
 import { useToastStore } from '@/stores/toast.ts'
+import CallRecordRow from '@/components/logs/CallRecordRow.vue'
 import StatCard from '@/components/ui/StatCard.vue'
-import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
-import { formatCooldown, formatDate, formatDurationMs, formatTokenCount } from '@/utils/format.ts'
+import { formatDurationMs, formatTokenCount } from '@/utils/format.ts'
 import {
   ScrollText,
   RefreshCw,
   Trash2,
   Search,
-  ChevronDown,
   ChevronRight,
-  CheckCircle2,
   AlertTriangle,
-  XCircle,
   Clock,
   Cpu,
   ChevronLeft,
 } from 'lucide-vue-next'
 
 const toast = useToastStore()
+const { confirm } = useConfirm()
 
 const loading = ref(false)
 const clearing = ref(false)
@@ -90,6 +89,16 @@ async function fetchRecords(resetPage = false) {
 }
 
 async function handleClear() {
+  if (
+    !(await confirm({
+      title: '清空调用记录',
+      message: '确定要清空所有已保存的 API 调用历史记录吗？此操作不可恢复。',
+      confirmText: '清空记录',
+      variant: 'danger',
+    }))
+  ) {
+    return
+  }
   clearing.value = true
   try {
     const res = await systemApi.clearCallRecords()
@@ -139,22 +148,6 @@ usePolling(async () => {
 onMounted(() => {
   fetchRecords()
 })
-
-function statusLabel(rec: CallRecordItem): string {
-  if (rec.status === 'success') return `成功 ${rec.http_status}`
-  if (rec.status === 'rate_limited') {
-    let dimPrefix = '429'
-    if (rec.dimension === 'token') {
-      dimPrefix = rec.limit_unit === 'day' ? '429 TPD' : '429 TPM'
-    } else if (rec.dimension === 'request') {
-      dimPrefix = rec.limit_unit === 'day' ? '429 RPD' : '429 RPM'
-    }
-    return rec.cooldown_seconds
-      ? `${dimPrefix} (${formatCooldown(rec.cooldown_seconds)})`
-      : `${dimPrefix} 限流`
-  }
-  return `错误 ${rec.http_status}`
-}
 </script>
 
 <template>
@@ -343,173 +336,13 @@ function statusLabel(rec: CallRecordItem): string {
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-100 text-xs font-mono">
-            <template
+            <CallRecordRow
               v-for="rec in data.items"
               :key="rec.id"
-            >
-              <tr
-                class="hover:bg-gray-50/80 transition-colors cursor-pointer"
-                :class="{
-                  'bg-rose-50/30': rec.status === 'rate_limited' || rec.status === 'error',
-                }"
-                @click="toggleExpand(rec.id)"
-              >
-                <td class="py-3 px-3 text-center text-gray-400">
-                  <ChevronDown
-                    v-if="expandedIds[rec.id]"
-                    class="w-3.5 h-3.5 inline"
-                  />
-                  <ChevronRight
-                    v-else
-                    class="w-3.5 h-3.5 inline"
-                  />
-                </td>
-                <td class="py-3 px-3 text-gray-600 whitespace-nowrap">
-                  {{ formatDate(rec.timestamp, { withSeconds: true }) }}
-                </td>
-                <td class="py-3 px-3 whitespace-nowrap">
-                  <Badge
-                    :variant="rec.status === 'success' ? 'green' : rec.status === 'rate_limited' ? 'amber' : 'red'"
-                    size="sm"
-                  >
-                    <span class="inline-flex items-center gap-1">
-                      <CheckCircle2
-                        v-if="rec.status === 'success'"
-                        class="w-3 h-3"
-                      />
-                      <AlertTriangle
-                        v-else-if="rec.status === 'rate_limited'"
-                        class="w-3 h-3"
-                      />
-                      <XCircle
-                        v-else
-                        class="w-3 h-3"
-                      />
-                      <span>{{ statusLabel(rec) }}</span>
-                    </span>
-                  </Badge>
-                </td>
-                <td class="py-3 px-3">
-                  <div class="font-semibold text-gray-900">
-                    {{ rec.model || '-' }}
-                  </div>
-                  <div class="text-[10px] text-gray-400">
-                    {{ rec.endpoint }}{{ rec.stream ? ' · SSE' : '' }}
-                  </div>
-                </td>
-                <td class="py-3 px-3">
-                  <div
-                    v-if="rec.account_name || rec.account_id"
-                    class="text-gray-800 font-sans font-medium truncate max-w-[180px]"
-                    :title="rec.account_id"
-                  >
-                    {{ rec.account_name || rec.account_id }}
-                  </div>
-                  <div
-                    v-if="rec.account_id"
-                    class="text-[10px] text-gray-400 flex items-center gap-1.5"
-                  >
-                    <span v-if="rec.auth_user">u/{{ rec.auth_user }}</span>
-                    <span
-                      v-if="rec.tier"
-                      class="px-1 rounded bg-gray-100 text-gray-600"
-                    >{{ rec.tier }}</span>
-                  </div>
-                  <span
-                    v-else
-                    class="text-gray-400"
-                  >-</span>
-                </td>
-                <td class="py-3 px-3 text-right whitespace-nowrap text-gray-700">
-                  <span v-if="rec.total_tokens > 0">
-                    {{ rec.prompt_tokens.toLocaleString() }} / {{ rec.completion_tokens.toLocaleString() }}
-                  </span>
-                  <span
-                    v-else
-                    class="text-gray-400"
-                  >-</span>
-                </td>
-                <td class="py-3 px-3 text-right whitespace-nowrap text-gray-600">
-                  <div>{{ formatDurationMs(rec.duration_ms) }}</div>
-                  <div
-                    v-if="rec.ttft_ms"
-                    class="text-[10px] text-gray-400"
-                  >
-                    TTFT {{ formatDurationMs(rec.ttft_ms) }}
-                  </div>
-                </td>
-                <td class="py-3 px-4 max-w-[260px]">
-                  <div
-                    v-if="rec.error_message"
-                    class="text-rose-700 truncate font-sans"
-                    :title="rec.error_message"
-                  >
-                    {{ rec.error_message }}
-                  </div>
-                  <div
-                    v-else-if="rec.finish_reason"
-                    class="text-gray-500"
-                  >
-                    {{ rec.finish_reason }}
-                  </div>
-                  <span
-                    v-else
-                    class="text-gray-400"
-                  >-</span>
-                </td>
-              </tr>
-
-              <!-- Expanded Detail Row -->
-              <tr
-                v-if="expandedIds[rec.id]"
-                class="bg-gray-50/70"
-              >
-                <td
-                  colspan="8"
-                  class="px-6 py-3"
-                >
-                  <div class="bg-white rounded-xl border border-gray-200 p-3.5 text-xs space-y-2">
-                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono text-[11px]">
-                      <div>
-                        <span class="text-gray-400 block">记录 ID</span>
-                        <span class="text-gray-800">{{ rec.id }}</span>
-                      </div>
-                      <div>
-                        <span class="text-gray-400 block">账号 ID</span>
-                        <span class="text-gray-800">{{ rec.account_id || '-' }}</span>
-                      </div>
-                      <div>
-                        <span class="text-gray-400 block">Token 明细 (P/C/R/Cache)</span>
-                        <span class="text-gray-800">
-                          {{ rec.prompt_tokens }} / {{ rec.completion_tokens }} / {{ rec.reasoning_tokens }} / {{ rec.cached_tokens }}
-                        </span>
-                      </div>
-                      <div>
-                        <span class="text-gray-400 block">限流策略 / 冷却</span>
-                        <span class="text-gray-800">
-                          <template v-if="rec.cooldown_seconds">
-                            禁用 {{ formatCooldown(rec.cooldown_seconds) }} ({{ rec.cooldown_seconds }}s)
-                            <span v-if="rec.limit_unit"> · {{ rec.limit_unit }}</span>
-                            <span v-if="rec.limit_value !== null && rec.limit_value !== undefined"> (limit={{ rec.limit_value }})</span>
-                          </template>
-                          <template v-else>
-                            -
-                          </template>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div
-                      v-if="rec.error_message"
-                      class="pt-2 border-t border-gray-100"
-                    >
-                      <span class="text-[11px] font-semibold text-rose-700 block mb-1">上游完整返回 / 错误详情</span>
-                      <pre class="text-[11px] text-rose-800 bg-rose-50/60 border border-rose-200/70 rounded-lg p-2.5 whitespace-pre-wrap break-all font-mono">{{ rec.error_message }}</pre>
-                    </div>
-                  </div>
-                </td>
-              </tr>
-            </template>
+              :record="rec"
+              :expanded="Boolean(expandedIds[rec.id])"
+              @toggle="toggleExpand(rec.id)"
+            />
 
             <tr v-if="!data.items.length">
               <td

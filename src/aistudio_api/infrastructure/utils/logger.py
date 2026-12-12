@@ -85,9 +85,7 @@ def is_dump_to_file_enabled() -> bool:
         return True
 
     try:
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            get_configured_logging_settings,
-        )
+        from aistudio_api.infrastructure.config import get_configured_logging_settings
 
         cfg = get_configured_logging_settings()
         if cfg.get("dump_to_file_configured"):
@@ -121,9 +119,7 @@ def get_dump_dir() -> Path:
         return p
 
     try:
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            get_configured_logging_settings,
-        )
+        from aistudio_api.infrastructure.config import get_configured_logging_settings
 
         cfg = get_configured_logging_settings()
         custom_dir = str(cfg.get("dump_dir") or "").strip()
@@ -201,9 +197,7 @@ def is_dump_requests_enabled() -> bool:
         return True
 
     try:
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            get_configured_logging_settings,
-        )
+        from aistudio_api.infrastructure.config import get_configured_logging_settings
 
         cfg = get_configured_logging_settings()
         return bool(cfg.get("dump_requests", False))

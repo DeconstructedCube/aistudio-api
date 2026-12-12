@@ -12,17 +12,15 @@ from aistudio_api.api.schemas import (
     GeminiSpeechConfig,
     GeminiVoiceConfig,
 )
-from aistudio_api.application.chat_service import (
-    _normalize_gemini_modalities,
+from aistudio_api.application.chat_service import normalize_gemini_request
+from aistudio_api.application.request_normalizers import (
     encode_speech_config_to_wire,
-    normalize_gemini_request,
+    normalize_gemini_modalities as _normalize_gemini_modalities,
 )
+from aistudio_api.infrastructure.gateway.media_audio import pcm_to_wav
 from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
 from aistudio_api.infrastructure.gateway.wire_codec import encode_request_body
-from aistudio_api.infrastructure.gateway.wire_parser import (
-    parse_response_chunk,
-    pcm_to_wav,
-)
+from aistudio_api.infrastructure.gateway.wire_parser import parse_response_chunk
 from aistudio_api.infrastructure.gateway.wire_spec import GenerationConfigIndex
 
 

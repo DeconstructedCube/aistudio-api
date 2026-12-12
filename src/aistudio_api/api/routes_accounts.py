@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import secrets
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path as FastApiPath
@@ -733,8 +735,6 @@ async def import_cookies(
         f"Google Account (u/{req.auth_user})" if req.auth_user != "0" else "导入的账号"
     )
 
-    import secrets
-
     cid = f"cookie_{secrets.token_hex(4)}"
     detected_email = req.email
     detected_tier = normalize_benefit_tier(req.tier) if req.tier else None
@@ -807,8 +807,6 @@ async def probe_and_import(
 
     storage_state = parse_cookie_string(req.cookies)
     prefix = req.name_prefix.strip() if req.name_prefix else "Google Account"
-    import secrets
-
     cid = f"cookie_{secrets.token_hex(4)}"
     metas = account_service.batch_import_accounts(
         probed_list=probed,
@@ -853,11 +851,7 @@ async def import_bundle(
     runtime_state: RuntimeState = Depends(get_runtime_state),
 ) -> ImportBundleResponse:
     """批量导入多个账号的凭据 Bundle（支持传入 JSON 文本、直接解析列表或服务器本地文件路径）。"""
-    import json
-    import secrets
-    from pathlib import Path
-
-    from aistudio_api.infrastructure.account.cookie_parser import parse_cookie_string
+    _ = parse_cookie_string
 
     items_to_import: list[dict[str, object]] = []
 

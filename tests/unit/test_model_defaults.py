@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from aistudio_api.infrastructure.gateway.model_defaults import (
+from aistudio_api.infrastructure.config import (
     invalidate_config_cache,
-    resolve_model_defaults,
     resolve_tier_quota_limits,
     validate_config_sections,
 )
+from aistudio_api.infrastructure.gateway.model_defaults import resolve_model_defaults
 from aistudio_api.infrastructure.gateway.model_discovery import ModelDiscoveryService
 from aistudio_api.infrastructure.gateway.wire_types import AistudioImageOutputMode
 
@@ -425,7 +425,7 @@ def test_partial_rotator_config_deep_merges_defaults_without_key_error(
         AccountMeta,
         AccountStore,
     )
-    from aistudio_api.infrastructure.gateway.model_defaults import (
+    from aistudio_api.infrastructure.config import (
         get_configured_rotator_settings,
         invalidate_config_cache,
     )

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 
 const route = useRoute()
 const isLoginPage = computed(() => route.meta.public === true)
@@ -13,5 +14,6 @@ const isLoginPage = computed(() => route.meta.public === true)
     <AppLayout v-else>
       <router-view />
     </AppLayout>
+    <ConfirmDialog />
   </div>
 </template>

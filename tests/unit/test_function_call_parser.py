@@ -150,7 +150,7 @@ def test_to_gemini_parts_preserves_thought_signature_and_id():
 
 
 def test_encode_schema_to_wire_case_insensitive_and_aliases():
-    from aistudio_api.application.chat_service import encode_schema_to_wire
+    from aistudio_api.infrastructure.gateway.schema_encoder import encode_schema_to_wire
 
     schema = {
         "type": "OBJECT",

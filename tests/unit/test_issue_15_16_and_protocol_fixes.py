@@ -278,7 +278,7 @@ async def test_403_manager_sets_force_recreate_on_stage3_and_5():
     assert await manager.handle_403(err, model="gemini-4-carbon", client=mock_client)
     assert manager.force_recreate_signer is False
     with patch(
-        "aistudio_api.application.api_service_gemini.try_switch_account",
+        "aistudio_api.application.account_orchestrator.try_switch_account",
         new_callable=AsyncMock,
         return_value=True,
     ):
@@ -375,7 +375,7 @@ async def test_nonstream_keepalive_serializes_delayed_error(monkeypatch):
 def test_nonstream_prompt_feedback_only_chunk_and_non_pcm_audio():
     """PromptFeedback-only chunks are parsed in non-streaming mode and non-PCM audio keeps its MIME."""
     from aistudio_api.domain.models import GeneratedImage
-    from aistudio_api.infrastructure.gateway.wire_parser import merge_audio_images
+    from aistudio_api.infrastructure.gateway.media_audio import merge_audio_images
 
     fb_payload = ")]}'\n" + json.dumps([[[None, [1, [], "Blocked prompt"]]]])
     fb_out = parse_text_output(fb_payload)

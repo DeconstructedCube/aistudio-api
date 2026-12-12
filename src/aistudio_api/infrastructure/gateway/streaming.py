@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import codecs
-import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
@@ -16,8 +15,14 @@ from aistudio_api.domain.errors import (
     is_login_redirect_payload,
 )
 from aistudio_api.domain.models import ThoughtSignatureEvent
+from aistudio_api.infrastructure.config import is_gemini4_model
 from aistudio_api.infrastructure.gateway.client import PreparedRequest
-from aistudio_api.infrastructure.gateway.model_defaults import is_gemini4_model
+from aistudio_api.infrastructure.gateway.continuation import (
+    MAX_CONTINUATION_ROUNDS,
+    build_continuation_body,
+    merge_continuation_usage,
+    should_continue_output,
+)
 from aistudio_api.infrastructure.gateway.session import GatewaySession
 from aistudio_api.infrastructure.gateway.stream_parser import (
     IncrementalJSONStreamParser,
@@ -32,85 +37,10 @@ from aistudio_api.infrastructure.gateway.wire_parser import (
     parse_chunk_usage,
     parse_response_chunk,
 )
-from aistudio_api.infrastructure.gateway.wire_spec import (
-    WIRE_FINISH_REASON_CONTINUING,
-    GenerationConfigIndex,
-    TopLevelIndex,
-)
+from aistudio_api.infrastructure.gateway.wire_spec import WIRE_FINISH_REASON_CONTINUING
 from aistudio_api.infrastructure.utils.logger import get_logger
 
 logger = get_logger("streaming")
-
-_CONTINUATION_ROUND_TOKENS = 32768
-_MAX_CONTINUATION_ROUNDS = 16
-
-
-def _build_continuation_body(
-    original_body: str,
-    continuation_token: str,
-    round_index: int,
-    total_limit: int,
-) -> str:
-    arr = json.loads(original_body)
-    if not isinstance(arr, list):
-        return original_body
-    while len(arr) <= TopLevelIndex.CONTINUATION_TOKEN:
-        arr.append(None)
-    arr[TopLevelIndex.CONTINUATION_TOKEN] = continuation_token
-    if len(arr) > TopLevelIndex.REQUEST_FLAG:
-        arr[TopLevelIndex.REQUEST_FLAG] = None
-    gc = arr[TopLevelIndex.GENERATION_CONFIG]
-    if isinstance(gc, list):
-        while len(gc) <= GenerationConfigIndex.ARGON_CAPABILITY_FLAG:
-            gc.append(None)
-        gc[GenerationConfigIndex.ARGON_CAPABILITY_FLAG] = 1
-        gc[GenerationConfigIndex.MAX_TOKENS] = min(
-            total_limit, (round_index + 1) * _CONTINUATION_ROUND_TOKENS
-        )
-    return json.dumps(arr, separators=(",", ":"), ensure_ascii=False)
-
-
-def _merge_continuation_usage(
-    prev: dict[str, object] | None, current: dict[str, object] | None
-) -> dict[str, object] | None:
-    if prev is None:
-        return current
-    if current is None:
-        return prev
-    merged = dict(current)
-    prev_details = prev.get("completion_tokens_details")
-    curr_details = current.get("completion_tokens_details")
-    prev_vis = (
-        int(str(prev_details.get("visible_tokens") or 0))
-        if isinstance(prev_details, dict)
-        else 0
-    )
-    prev_reas = (
-        int(str(prev_details.get("reasoning_tokens") or 0))
-        if isinstance(prev_details, dict)
-        else 0
-    )
-    curr_vis = (
-        int(str(curr_details.get("visible_tokens") or 0))
-        if isinstance(curr_details, dict)
-        else 0
-    )
-    curr_reas = (
-        int(str(curr_details.get("reasoning_tokens") or 0))
-        if isinstance(curr_details, dict)
-        else 0
-    )
-    total_vis = prev_vis + curr_vis
-    total_reas = prev_reas + curr_reas
-    merged["completion_tokens"] = total_vis + total_reas
-    merged["completion_tokens_details"] = {
-        "visible_tokens": total_vis,
-        "reasoning_tokens": total_reas,
-    }
-    raw_total = current.get("total_tokens")
-    if isinstance(raw_total, int) and not isinstance(raw_total, bool):
-        merged["total_tokens"] = raw_total + prev_vis + prev_reas
-    return merged
 
 
 class StreamingGateway:
@@ -135,7 +65,7 @@ class StreamingGateway:
         final_finish_reason: int | None = None
         current_body = request_body
 
-        for continuation_round in range(_MAX_CONTINUATION_ROUNDS + 1):
+        for continuation_round in range(MAX_CONTINUATION_ROUNDS + 1):
             parser = IncrementalJSONStreamParser()
             utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             latest_usage: dict[str, object] | None = None
@@ -342,32 +272,23 @@ class StreamingGateway:
                 if is_html_payload(head_sample):
                     raise TransportError("upstream returned HTML error page on HTTP 200")
 
-            cumulative_usage = _merge_continuation_usage(cumulative_usage, latest_usage)
+            cumulative_usage = merge_continuation_usage(cumulative_usage, latest_usage)
 
-            # 自动续写判定：finish_reason == 22 或 (finish_reason == 2 且未达总上限)
-            should_continue = False
-            if supports_continuation and continuation_round < _MAX_CONTINUATION_ROUNDS:
-                if latest_raw_finish_reason == WIRE_FINISH_REASON_CONTINUING:
-                    if not latest_continuation_token:
-                        raise TransportError(
-                            "stream ended with CONTINUING (22) without continuation token"
-                        )
-                    should_continue = True
-                elif (
-                    latest_finish_reason == 2
-                    and latest_continuation_token
-                    and (continuation_round + 1) * _CONTINUATION_ROUND_TOKENS
-                    < total_output_limit
-                ):
-                    should_continue = True
-
-            if should_continue:
+            if should_continue_output(
+                supports_continuation=supports_continuation,
+                continuation_round=continuation_round,
+                continuation_token=latest_continuation_token,
+                raw_finish_reason=latest_raw_finish_reason,
+                final_finish_reason=latest_finish_reason,
+                total_output_limit=total_output_limit,
+                require_token_on_continuing=True,
+            ):
                 logger.info(
                     "触发 Gemini 4 自动续写: model=%s, round=%d",
                     model,
                     continuation_round + 1,
                 )
-                current_body = _build_continuation_body(
+                current_body = build_continuation_body(
                     request_body,
                     latest_continuation_token,
                     continuation_round + 1,

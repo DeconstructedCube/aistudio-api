@@ -3,6 +3,7 @@ import { ref, computed, toRef, onMounted } from 'vue'
 import type { AccountWithStats } from '@/types/accounts.ts'
 import { useAccountsStore } from '@/stores/accounts.ts'
 import { useSystemStore } from '@/stores/system.ts'
+import { useConfirm } from '@/composables/useConfirm.ts'
 import { useToastStore } from '@/stores/toast.ts'
 import { systemApi } from '@/api/system.ts'
 import { useCookieGroups, type CookieGroup } from './useCookieGroups.ts'
@@ -29,6 +30,7 @@ const emit = defineEmits<{
 const accountsStore = useAccountsStore()
 const systemStore = useSystemStore()
 const toast = useToastStore()
+const { confirm } = useConfirm()
 
 // 搜索与状态过滤
 const searchKeyword = ref('')
@@ -160,13 +162,23 @@ async function handleCleanupGhosts() {
 
 async function handleDeleteAccount(acc: AccountWithStats) {
   const name = acc.name || acc.email || acc.id
-  if (confirm(`确定要删除子账号 "${name}" 吗？此操作不可逆。`)) {
+  if (await confirm({
+    title: '删除子账号',
+    message: `确定要删除子账号 "${name}" 吗？此操作不可逆。`,
+    confirmText: '删除',
+    variant: 'danger',
+  })) {
     await accountsStore.deleteAccount(acc.id)
   }
 }
 
 async function handleDeleteCookieGroup(group: CookieGroup) {
-  if (confirm(`确定要删除该 Cookie 凭据及其关联的全部 ${group.accounts.length} 个子账号吗？`)) {
+  if (await confirm({
+    title: '删除 Cookie 凭据组',
+    message: `确定要删除该 Cookie 凭据及其关联的全部 ${group.accounts.length} 个子账号吗？`,
+    confirmText: '删除全部',
+    variant: 'danger',
+  })) {
     await accountsStore.deleteCookieGroup(group.id)
   }
 }

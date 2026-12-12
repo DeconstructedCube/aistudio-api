@@ -163,9 +163,7 @@ class AccountPreset:
 
 def _load_system_presets_from_config() -> list[AccountPreset]:
     """从 config.yaml 读取系统预设方案。"""
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        get_configured_presets,
-    )
+    from aistudio_api.infrastructure.config import get_configured_presets
 
     raw_list = get_configured_presets()
     if not raw_list:

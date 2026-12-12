@@ -18,9 +18,7 @@ def get_max_retries() -> int:
     if MAX_RETRIES != 5:
         return max(1, int(MAX_RETRIES))
     try:
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            get_configured_rotator_settings,
-        )
+        from aistudio_api.infrastructure.config import get_configured_rotator_settings
 
         cfg = get_configured_rotator_settings()
         raw = cfg.get("max_retries")

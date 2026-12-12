@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import type { AccountWithStats } from '@/types/accounts.ts'
 import type { ModelDailyDetail } from '@/types/rotation.ts'
-import { formatCooldown, formatDate, formatTokenCount, formatUnlockTime } from '@/utils/format.ts'
+import {
+  formatCooldown,
+  formatDate,
+  formatRateLimitTag,
+  formatTokenCount,
+  formatUnlockTime,
+} from '@/utils/format.ts'
 import { Flame, RotateCcw, Brain, Database } from 'lucide-vue-next'
 
 const props = defineProps<{
@@ -19,13 +25,8 @@ function getModelDetail(modelKey: string): ModelDailyDetail | null {
 
 function modelCooldownLabel(modelKey: string, sec: number): string {
   const detail = getModelDetail(modelKey)
-  let tag = ''
-  if (detail?.last_limit_dimension === 'token') {
-    tag = detail.last_limit_unit === 'day' ? 'TPD ' : 'TPM '
-  } else if (detail?.last_limit_dimension === 'request') {
-    tag = detail.last_limit_unit === 'day' ? 'RPD ' : 'RPM '
-  }
-  return `429 ${tag}${formatCooldown(sec)}`
+  const tag = formatRateLimitTag(detail?.last_limit_dimension, detail?.last_limit_unit)
+  return `429 ${tag ? `${tag} ` : ''}${formatCooldown(sec)}`
 }
 </script>
 

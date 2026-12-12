@@ -17,15 +17,15 @@ from aistudio_api.application.account_rotator import AccountRotator
 from aistudio_api.config import settings
 from aistudio_api.domain.errors import AuthError
 from aistudio_api.infrastructure.account.account_store import AccountStore
+from aistudio_api.infrastructure.gateway.auxiliary_parser import (
+    parse_count_tokens_response,
+    parse_decision_response,
+)
 from aistudio_api.infrastructure.gateway.model_discovery import ModelDiscoveryService
 from aistudio_api.infrastructure.gateway.wire_codec import (
     encode_count_tokens_body,
     encode_decision_request_body,
     extract_decision_digest_contents,
-)
-from aistudio_api.infrastructure.gateway.wire_parser import (
-    parse_count_tokens_response,
-    parse_decision_response,
 )
 from aistudio_api.infrastructure.gateway.wire_types import AistudioContent, AistudioPart
 

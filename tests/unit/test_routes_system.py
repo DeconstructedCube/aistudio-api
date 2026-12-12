@@ -137,9 +137,7 @@ def test_rotator_scores_token_exhaustion_alongside_request_count(tmp_path, monke
         AccountMeta,
         AccountStore,
     )
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        invalidate_config_cache,
-    )
+    from aistudio_api.infrastructure.config import invalidate_config_cache
 
     cfg = tmp_path / "quota_cfg.yaml"
     cfg.write_text(
@@ -209,14 +207,13 @@ tier_quotas:
 
 @pytest.mark.asyncio
 async def test_create_duplicate_api_key_returns_409(tmp_path, monkeypatch):
-    from unittest.mock import patch
+    from aistudio_api.infrastructure.config import invalidate_config_cache
 
     test_yaml = tmp_path / "config.yaml"
     test_yaml.write_text("api_keys: []\n", encoding="utf-8")
-    with patch(
-        "aistudio_api.api.routes_system._resolve_config_path",
-        return_value=test_yaml,
-    ):
+    monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(test_yaml))
+    invalidate_config_cache()
+    try:
         async with _client() as client:
             r1 = await client.post(
                 "/api-keys", json={"name": "k1", "key": "sk-dup-test-key"}
@@ -226,6 +223,8 @@ async def test_create_duplicate_api_key_returns_409(tmp_path, monkeypatch):
                 "/api-keys", json={"name": "k2", "key": "sk-dup-test-key"}
             )
             assert r2.status_code == 409
+    finally:
+        invalidate_config_cache()
 
 
 @pytest.mark.asyncio
@@ -238,9 +237,7 @@ async def test_rotation_mode_reflects_config_and_force_next_switches_away(
     from aistudio_api.application.account_rotator import AccountRotator
     from aistudio_api.application.account_service import AccountService
     from aistudio_api.infrastructure.account.account_store import AccountStore
-    from aistudio_api.infrastructure.gateway.model_defaults import (
-        invalidate_config_cache,
-    )
+    from aistudio_api.infrastructure.config import invalidate_config_cache
     from aistudio_api.infrastructure.gateway.session import GatewaySession
 
     cfg = tmp_path / "rot_mode.yaml"

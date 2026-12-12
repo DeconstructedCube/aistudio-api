@@ -193,15 +193,15 @@ async def test_get_config_includes_logging_fields():
 
 
 @pytest.mark.asyncio
-async def test_update_logging_config_endpoint(tmp_path):
+async def test_update_logging_config_endpoint(tmp_path, monkeypatch):
     """验证 PUT /config/logging 能即时更新并持久化配置。"""
+    from aistudio_api.infrastructure.config import invalidate_config_cache
+
     test_yaml = tmp_path / "config.yaml"
     test_yaml.write_text("api_keys: []\n", encoding="utf-8")
-
-    with patch(
-        "aistudio_api.infrastructure.gateway.model_defaults._resolve_config_path",
-        return_value=test_yaml,
-    ):
+    monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(test_yaml))
+    invalidate_config_cache()
+    try:
         async with _client() as client:
             resp = await client.put(
                 "/config/logging",
@@ -228,6 +228,8 @@ async def test_update_logging_config_endpoint(tmp_path):
                 "/config/logging", json={"level": "INFO", "dump_requests": False}
             )
             assert get_log_level() == "INFO"
+    finally:
+        invalidate_config_cache()
 
 
 @pytest.mark.asyncio
