@@ -121,6 +121,7 @@ def stats_response() -> StatsResponse:
                                     else None
                                 ),
                                 last_limit_unit=m_daily.last_limit_unit,
+                                last_limit_dimension=m_daily.last_limit_dimension,
                                 last_limit_value=m_daily.last_limit_value,
                                 last_limit_reason=m_daily.last_limit_reason,
                             )

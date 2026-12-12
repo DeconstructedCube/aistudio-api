@@ -19,6 +19,7 @@ export interface AccountBreakdownItem {
   cooldown_remaining: number
   cooldown_until?: string | null
   last_limit_unit?: string
+  last_limit_dimension?: string
   last_limit_value?: number | null
   last_limit_reason?: string
 }

@@ -111,6 +111,7 @@ class AccountBreakdownItem(BaseModel):
     cooldown_remaining: int = 0
     cooldown_until: str | None = None
     last_limit_unit: str = ""
+    last_limit_dimension: str = ""
     last_limit_value: int | None = None
     last_limit_reason: str = ""
 

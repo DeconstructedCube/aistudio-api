@@ -290,7 +290,7 @@ const statList = computed(() => {
                               class="px-1.5 py-0.2 rounded text-[10px] bg-rose-50 text-rose-700 font-medium"
                               :title="`预计 ${formatUnlockTime(acc.cooldown_remaining, acc.cooldown_until)} 解锁${acc.last_limit_reason ? `\n${acc.last_limit_reason}` : ''}`"
                             >
-                              429 ({{ formatCooldown(acc.cooldown_remaining) }})
+                              429{{ acc.last_limit_dimension === 'token' ? (acc.last_limit_unit === 'day' ? ' TPD' : ' TPM') : acc.last_limit_dimension === 'request' ? (acc.last_limit_unit === 'day' ? ' RPD' : ' RPM') : '' }} ({{ formatCooldown(acc.cooldown_remaining) }})
                             </span>
                             <span
                               v-else-if="acc.is_available"

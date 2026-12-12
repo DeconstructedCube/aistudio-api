@@ -151,12 +151,16 @@ def _get_jspb_field(data: object, field_no: int) -> object:
     if isinstance(data, dict):
         return data.get(field_no) or data.get(str(field_no))
     if isinstance(data, list):
+        if not data:
+            return None
+        has_sparse_tail = isinstance(data[-1], dict)
+        positional_len = len(data) - 1 if has_sparse_tail else len(data)
         idx = field_no - 1
-        if 0 <= idx < len(data):
+        if 0 <= idx < positional_len:
             val = data[idx]
             if val is not None:
                 return val
-        if data and isinstance(data[-1], dict):
+        if has_sparse_tail and isinstance(data[-1], dict):
             return data[-1].get(field_no) or data[-1].get(str(field_no))
     return None
 
@@ -218,6 +222,7 @@ def _extract_grpc_details(raw_response: str) -> tuple[float | None, dict[str, st
                             if isinstance(viol[1], str) and viol[1]:
                                 metadata.setdefault("description", viol[1])
                 elif "GeminiApiErrorDetails" in type_url:
+                    metadata.setdefault("gemini_error_details", "1")
                     payload = (
                         obj[1]
                         if len(obj) == 2 and isinstance(obj[1], (list, dict))
@@ -348,8 +353,29 @@ def parse_quota_error_info(
     elif "request" in metric.casefold() or "requests" in haystack or "request" in description.casefold():
         dimension = "request"
 
+    is_minute_marker = (
+        "perminute" in quota_period_meta.casefold()
+        or any(
+            marker in haystack
+            for marker in (
+                "per minute",
+                "per_minute",
+                "perminute",
+                "per_min",
+                "/min",
+                "requests per minute",
+                "tokens per minute",
+            )
+        )
+    )
     is_daily = (
         "perday" in quota_period_meta.casefold()
+        or "reset_timestamp" in meta
+        or (
+            meta.get("gemini_error_details") == "1"
+            and bool(metric)
+            and not is_minute_marker
+        )
         or any(
             marker in haystack
             for marker in (
@@ -369,21 +395,7 @@ def parse_quota_error_info(
         )
         or (retry_after_seconds is not None and retry_after_seconds >= 3600.0)
     )
-    is_minute = (
-        "perminute" in quota_period_meta.casefold()
-        or any(
-            marker in haystack
-            for marker in (
-                "per minute",
-                "per_minute",
-                "perminute",
-                "per_min",
-                "/min",
-                "requests per minute",
-                "tokens per minute",
-            )
-        )
-    ) and not is_daily
+    is_minute = is_minute_marker and not is_daily
 
     is_global = (
         "_global" in metric.casefold() or "perprojectperuser" in metric.casefold()

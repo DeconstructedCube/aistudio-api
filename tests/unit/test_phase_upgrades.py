@@ -432,3 +432,31 @@ def test_parse_gemini_api_error_details_jspb_and_dimension_classification() -> N
     assert exc.quota_info is not None
     assert exc.quota_info.dimension == "token"
     assert exc.quota_info.unit == "day"
+
+    # 验证稀疏字典格式 (Closure pivot dict) + 临近重置时间 (< 3600s) 仍正确识别为每日限流
+    import time as _time
+
+    near_reset_epoch = int(_time.time()) + 1200  # 距下午 4 点重置仅剩 20 分钟
+    sparse_icb = [
+        "models/gemini-4-neon",
+        "",
+        None,
+        "generativelanguage.googleapis.com/generate_requests_per_model_per_user",
+    ]
+    sparse_payload = [{29: [{1: [sparse_icb]}], 33: [near_reset_epoch, 0]}]
+    sparse_body = json.dumps([
+        8,
+        "Quota exceeded.",
+        [
+            [
+                "type.googleapis.com/google.internal.alkali.applications.makersuite.v1.GeminiApiErrorDetails",
+                sparse_payload,
+            ]
+        ],
+    ])
+    sparse_info = parse_quota_error_info("Quota exceeded.", sparse_body)
+    assert sparse_info.dimension == "request"
+    assert sparse_info.unit == "day"
+    assert sparse_info.is_daily is True
+    assert sparse_info.retry_after_seconds is not None
+    assert 1190.0 <= sparse_info.retry_after_seconds <= 1205.0
