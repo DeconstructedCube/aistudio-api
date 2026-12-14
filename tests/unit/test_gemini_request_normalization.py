@@ -250,7 +250,7 @@ def test_normalize_gemini_request_thinking_and_reasoning_effort():
             "thinking_config": [1, budget_val]
         }
 
-    # 4. Top-level reasoning_effort (e.g. "low" -> 1, "xhigh" -> 5)
+    # 4. Top-level reasoning_effort (e.g. "low" -> 1, "xhigh" -> 6)
     req_effort = GeminiGenerateContentRequest.model_validate(
         {
             "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
@@ -272,7 +272,7 @@ def test_normalize_gemini_request_thinking_and_reasoning_effort():
     )
     norm_xhigh = normalize_gemini_request(req_xhigh_effort, "models/gemini-4-hydrogen")
     assert norm_xhigh.generation_config_overrides == {
-        "thinking_config": [1, None, None, 5]
+        "thinking_config": [1, None, None, 6]
     }
 
 
@@ -948,7 +948,7 @@ def test_normalize_gemini_request_enforces_gemini4_thinking_and_cached_content_a
         with pytest.raises(ValueError, match="gemini-4"):
             normalize_gemini_request(req, "gemini-4-hydrogen")
 
-    # Dynamic thinkingBudget (-1) and XHIGH (5) are allowed on Gemini 4 models
+    # Dynamic thinkingBudget (-1) and XHIGH (wire 6) are allowed on Gemini 4 models
     req_dyn_g4 = GeminiGenerateContentRequest.model_validate(
         {
             "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
@@ -958,7 +958,7 @@ def test_normalize_gemini_request_enforces_gemini4_thinking_and_cached_content_a
     norm_dyn_g4 = normalize_gemini_request(req_dyn_g4, "gemini-4-hydrogen")
     assert norm_dyn_g4.generation_config_overrides == {"thinking_config": [1, -1]}
 
-    for xhigh_val in ("xhigh", "XHIGH", 5):
+    for xhigh_val in ("xhigh", "XHIGH", 6):
         req_xhigh = GeminiGenerateContentRequest.model_validate(
             {
                 "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
@@ -967,8 +967,18 @@ def test_normalize_gemini_request_enforces_gemini4_thinking_and_cached_content_a
         )
         norm_xhigh = normalize_gemini_request(req_xhigh, "gemini-4-neon")
         assert norm_xhigh.generation_config_overrides == {
-            "thinking_config": [1, None, None, 5]
+            "thinking_config": [1, None, None, 6]
         }
+
+    # Wire 5 (deprecated EXTRA_HIGH) is not a valid ThinkingLevel value
+    req_extra_high = GeminiGenerateContentRequest.model_validate(
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingLevel": 5}},
+        }
+    )
+    with pytest.raises(ValueError, match="not a valid ThinkingLevel"):
+        normalize_gemini_request(req_extra_high, "gemini-4-neon")
 
     # Invalid negative thinkingBudget (< -1) is rejected on all models
     for target_model in ("gemini-4-hydrogen", "gemini-3.8-flash"):

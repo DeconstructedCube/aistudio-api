@@ -95,7 +95,7 @@ model_defaults:
         1,
         None,
         None,
-        5,
+        6,
     ]
     assert n_defaults.generation_config_defaults["thinking_config"] == [1, -1]
 

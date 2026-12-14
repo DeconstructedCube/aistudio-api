@@ -57,7 +57,8 @@ class ThinkingLevel(IntEnum):
     MEDIUM = 2
     HIGH = 3
     MINIMAL = 4
-    XHIGH = 5
+    # Wire 5 is MakerSuite's rejected EXTRA_HIGH enum; GenerateContent maps XHIGH to 6.
+    XHIGH = 6
 
 
 class MediaResolution(IntEnum):
