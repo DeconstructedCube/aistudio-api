@@ -5,8 +5,9 @@ export interface MatchRules {
 }
 
 export interface ThinkingConfig {
-  level?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH'
+  level?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH'
   mode?: number
+  budget?: number | null
 }
 
 export interface GenerationConfigDefaults {

@@ -280,6 +280,8 @@ def test_encode_preserves_newly_mapped_proto_fields():
 
 def test_thinking_config_encodes_high_level_wire_shape():
     assert AistudioThinkingConfig(ThinkingLevel.HIGH).to_wire() == [1, None, None, 3]
+    assert AistudioThinkingConfig(ThinkingLevel.XHIGH).to_wire() == [1, None, None, 5]
+    assert AistudioThinkingConfig(budget=-1).to_wire() == [1, -1]
 
 
 def test_generation_config_stays_empty_by_default_and_trims_none():

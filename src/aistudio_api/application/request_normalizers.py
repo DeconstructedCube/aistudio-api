@@ -21,6 +21,7 @@ _REASONING_EFFORT_TO_LEVEL: dict[str, ThinkingLevel] = {
     "LOW": ThinkingLevel.LOW,
     "MEDIUM": ThinkingLevel.MEDIUM,
     "HIGH": ThinkingLevel.HIGH,
+    "XHIGH": ThinkingLevel.XHIGH,
 }
 
 _IMAGE_BACKGROUND_MAP: dict[str, int] = {
@@ -279,7 +280,11 @@ def normalize_gemini_thinking_config(
     budget: int | None = None
     if raw_budget is not None and not isinstance(raw_budget, bool):
         budget = int(str(raw_budget))
-        if gemini4 and budget <= 0:
+        if budget < -1:
+            raise ValueError(
+                f"thinkingBudget must be -1 (dynamic) or >= 0, got {budget}"
+            )
+        if gemini4 and budget == 0:
             raise ValueError(
                 f"Thinking cannot be disabled (thinkingBudget={budget}) on gemini-4 models"
             )

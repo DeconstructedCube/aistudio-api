@@ -237,17 +237,20 @@ def test_normalize_gemini_request_thinking_and_reasoning_effort():
         norm_tc = normalize_gemini_request(req_tc, "models/gemini-3.8-flash")
         assert norm_tc.generation_config_overrides is None
 
-    # 3. Positive thinkingBudget -> [1, budget]
-    req_budget = GeminiGenerateContentRequest.model_validate(
-        {
-            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
-            "generationConfig": {"thinkingConfig": {"thinkingBudget": 2048}},
+    # 3. Positive or dynamic (-1) thinkingBudget -> [1, budget]
+    for budget_val in (2048, -1):
+        req_budget = GeminiGenerateContentRequest.model_validate(
+            {
+                "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+                "generationConfig": {"thinkingConfig": {"thinkingBudget": budget_val}},
+            }
+        )
+        norm_budget = normalize_gemini_request(req_budget, "models/gemini-3.8-flash")
+        assert norm_budget.generation_config_overrides == {
+            "thinking_config": [1, budget_val]
         }
-    )
-    norm_budget = normalize_gemini_request(req_budget, "models/gemini-3.8-flash")
-    assert norm_budget.generation_config_overrides == {"thinking_config": [1, 2048]}
 
-    # 4. Top-level reasoning_effort (e.g. Tavern "reasoning_effort": "low") -> [1, None, None, 1]
+    # 4. Top-level reasoning_effort (e.g. "low" -> 1, "xhigh" -> 5)
     req_effort = GeminiGenerateContentRequest.model_validate(
         {
             "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
@@ -259,6 +262,17 @@ def test_normalize_gemini_request_thinking_and_reasoning_effort():
     assert norm_effort.generation_config_overrides == {
         "temperature": 1.0,
         "thinking_config": [1, None, None, 1],
+    }
+
+    req_xhigh_effort = GeminiGenerateContentRequest.model_validate(
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+            "reasoning_effort": "xhigh",
+        }
+    )
+    norm_xhigh = normalize_gemini_request(req_xhigh_effort, "models/gemini-4-hydrogen")
+    assert norm_xhigh.generation_config_overrides == {
+        "thinking_config": [1, None, None, 5]
     }
 
 
@@ -923,7 +937,6 @@ def test_normalize_gemini_request_enforces_gemini4_thinking_and_cached_content_a
         {"thinkingLevel": "NONE"},
         {"includeThoughts": False},
         {"thinkingBudget": 0},
-        {"thinkingBudget": -1},
         {"mode": 0},
     ):
         req = GeminiGenerateContentRequest.model_validate(
@@ -934,6 +947,39 @@ def test_normalize_gemini_request_enforces_gemini4_thinking_and_cached_content_a
         )
         with pytest.raises(ValueError, match="gemini-4"):
             normalize_gemini_request(req, "gemini-4-hydrogen")
+
+    # Dynamic thinkingBudget (-1) and XHIGH (5) are allowed on Gemini 4 models
+    req_dyn_g4 = GeminiGenerateContentRequest.model_validate(
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+            "generationConfig": {"thinkingConfig": {"thinkingBudget": -1}},
+        }
+    )
+    norm_dyn_g4 = normalize_gemini_request(req_dyn_g4, "gemini-4-hydrogen")
+    assert norm_dyn_g4.generation_config_overrides == {"thinking_config": [1, -1]}
+
+    for xhigh_val in ("xhigh", "XHIGH", 5):
+        req_xhigh = GeminiGenerateContentRequest.model_validate(
+            {
+                "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+                "generationConfig": {"thinkingConfig": {"thinkingLevel": xhigh_val}},
+            }
+        )
+        norm_xhigh = normalize_gemini_request(req_xhigh, "gemini-4-neon")
+        assert norm_xhigh.generation_config_overrides == {
+            "thinking_config": [1, None, None, 5]
+        }
+
+    # Invalid negative thinkingBudget (< -1) is rejected on all models
+    for target_model in ("gemini-4-hydrogen", "gemini-3.8-flash"):
+        req_bad_budget = GeminiGenerateContentRequest.model_validate(
+            {
+                "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+                "generationConfig": {"thinkingConfig": {"thinkingBudget": -2}},
+            }
+        )
+        with pytest.raises(ValueError, match="thinkingBudget"):
+            normalize_gemini_request(req_bad_budget, target_model)
 
     # maxOutputTokens strictly >= 1, rejects bool, and allows >65536 for Gemini 4 continuation
     for bad_max in (0, -5, True):

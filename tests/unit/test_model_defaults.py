@@ -69,6 +69,37 @@ model_defaults:
     assert defaults.generation_config_defaults["media_resolution"] == 3
 
 
+def test_resolve_model_defaults_supports_xhigh_and_dynamic_thinking_budget(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        """
+model_defaults:
+  models:
+    gemini-4-hydrogen:
+      generation_config_defaults:
+        thinking_config:
+          level: XHIGH
+    gemini-4-neon:
+      generation_config_defaults:
+        thinking_config:
+          budget: -1
+"""
+    )
+
+    h_defaults = resolve_model_defaults(
+        "models/gemini-4-hydrogen", config_path=config_path
+    )
+    n_defaults = resolve_model_defaults("models/gemini-4-neon", config_path=config_path)
+
+    assert h_defaults.generation_config_defaults["thinking_config"] == [
+        1,
+        None,
+        None,
+        5,
+    ]
+    assert n_defaults.generation_config_defaults["thinking_config"] == [1, -1]
+
+
 def test_resolve_model_defaults_coerces_safety_settings(tmp_path):
     config_path = tmp_path / "config.yaml"
     config_path.write_text(

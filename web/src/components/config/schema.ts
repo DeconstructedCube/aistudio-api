@@ -45,6 +45,7 @@ export const THINKING_LEVEL_OPTIONS = [
   { value: 'LOW', label: '轻度思考 (LOW)', description: '兼顾速度与简单推理' },
   { value: 'MEDIUM', label: '中度思考 (MEDIUM)', description: '平衡模式' },
   { value: 'HIGH', label: '深度思考 (HIGH)', description: '复杂推理模型推荐' },
+  { value: 'XHIGH', label: '极深思考 (XHIGH)', description: '深度推理档位（需上游模型支持）' },
   { value: null, label: '遵循模型默认 (Null)', description: '遵循模型默认' },
 ]
 
@@ -173,6 +174,7 @@ export const CONFIG_SCHEMA: Record<string, FieldDefinition> = {
       { value: 'LOW', label: '轻度思考 (LOW)', description: '兼顾速度与简单推理' },
       { value: 'MEDIUM', label: '中度思考 (MEDIUM)', description: '平衡模式' },
       { value: 'HIGH', label: '深度思考 (HIGH)', description: '复杂逻辑/算法推导' },
+      { value: 'XHIGH', label: '极深思考 (XHIGH)', description: '深度推理档位（需上游模型支持）' },
     ],
     tags: ['思考模型', '推理速度'],
   },

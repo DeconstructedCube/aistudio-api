@@ -191,6 +191,8 @@ def _coerce_generation_defaults(raw: dict[str, object] | None) -> dict[str, obje
                 if raw_budget is not None and not isinstance(raw_budget, bool)
                 else None
             )
+            if budget is not None and budget < -1:
+                raise ValueError(f"Unsupported thinking_budget: {raw_budget!r}")
             if level is not None or budget is not None or raw_mode is not None:
                 mode = (
                     int(str(raw_mode))

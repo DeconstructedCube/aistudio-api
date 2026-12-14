@@ -120,7 +120,7 @@ Google AI Studio 在 Web 端（`alkalimakersuite-pa.clients6.google.com`）与�
 | **`12`** | `logprobs` | `int \| null` | Logprobs 候选数 |
 | **`14`** | `image_output_mode` / `response_modalities` | `list[int] \| null` | 输出模态：`[2]` (仅图片)、`[2, 1]` (图文混合)、`[3]` (AUDIO/TTS)、`[4]` (VIDEO)、`[4, 1]` (VIDEO+TEXT) |
 | **`15`** | `speech_config` | `list \| null` | TTS 语音合成配置：`[[[voice_name]], language_code, [null, [[speaker, [[voice_name]]], ...], mode]]` |
-| **`16`** | `thinking_config` | `list \| null` | 思考模式：`[mode, budget, null, level]`（`budget` 为 `thinkingBudget`；`level`：`1`=LOW, `2`=MEDIUM, `3`=HIGH, `4`=MINIMAL） |
+| **`16`** | `thinking_config` | `list \| null` | 思考模式：`[mode, budget, null, level]`（`budget` 为 `thinkingBudget`，`-1` 表示动态思考；`level`：`1`=LOW, `2`=MEDIUM, `3`=HIGH, `4`=MINIMAL, `5`=XHIGH） |
 | **`17`** | `media_resolution` | `int \| null` | 多模态输入分辨率：`1`=LOW, `2`=MEDIUM, `3`=HIGH |
 | **`18`** | `seed` | `int \| null` | 随机种子（Field 19） |
 | **`24`** | `video_config` | `list \| null` | 视频生成配置：`[aspect_ratio, duration, resolution]` |
