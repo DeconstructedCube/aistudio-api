@@ -392,9 +392,7 @@ async def update_config_yaml(req: ConfigYamlUpdateRequest) -> dict[str, object]:
             else None
         )
         set_dump_to_file(
-            bool(raw_logging["dump_to_file"])
-            if "dump_to_file" in raw_logging
-            else None
+            bool(raw_logging["dump_to_file"]) if "dump_to_file" in raw_logging else None
         )
         set_dump_dir(
             str(raw_logging["dump_dir"]) if "dump_dir" in raw_logging else None

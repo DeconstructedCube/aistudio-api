@@ -26,6 +26,7 @@ class TopLevelIndex(IntEnum):
     REQUEST_CONTEXT = 13
     CONTINUATION_TOKEN = 16
 
+
 class PartIndex(IntEnum):
     """Indexes in a Content Part array."""
 
@@ -45,6 +46,7 @@ class PartIndex(IntEnum):
     THOUGHT_SIGNATURE = 14
     VIDEO_METADATA = 15
     VIDEO_MODE = 39
+
 
 class GenerationConfigIndex(IntEnum):
     """Indexes in the generationConfig array."""

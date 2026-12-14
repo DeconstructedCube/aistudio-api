@@ -80,6 +80,7 @@ def _parse_webchannel_frames(buf: str) -> tuple[list[object], str]:
             frames.append(json.loads(raw_frame))
     return frames, buf[pos:]
 
+
 class WebChannelBidiBridge:
     """Manages one WebChannel handshake + backchannel GET + forwardchannel POST loop."""
 
@@ -120,7 +121,8 @@ class WebChannelBidiBridge:
                 "RID": str(self.rid),
                 "CVER": "22",
                 "X-HTTP-Session-Id": "gsessionid",
-                "$httpHeaders": "X-Goog-Api-Key:" + self._headers().get("X-Goog-Api-Key", ""),
+                "$httpHeaders": "X-Goog-Api-Key:"
+                + self._headers().get("X-Goog-Api-Key", ""),
             }
         )
         form = urlencode(
@@ -223,7 +225,11 @@ class WebChannelBidiBridge:
                             if isinstance(entry[0], int):
                                 self.aid = max(self.aid, entry[0])
                             payload = entry[1]
-                            if isinstance(payload, list) and payload and payload[0] == "stop":
+                            if (
+                                isinstance(payload, list)
+                                and payload
+                                and payload[0] == "stop"
+                            ):
                                 return
                             if isinstance(payload, dict):
                                 await ws.send_json(payload)

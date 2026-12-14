@@ -254,6 +254,7 @@ class IncrementalJSONStreamParser:
             self._pos = 0
         else:
             self._pos = pos
+
     def finish(self) -> Generator[list[object], None, None]:
         """流结束：把缓冲区里最后一个不完整的分块修复后交出去，防止丢字/丢finish/丢usage。"""
         fragment = ""

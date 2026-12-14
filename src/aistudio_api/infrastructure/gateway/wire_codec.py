@@ -59,9 +59,9 @@ def _supports_long_output_capability(model: str | None) -> bool:
     if _LONG_OUTPUT_CAPABILITY_MODEL_RE.match(clean):
         return True
     return any(
-        token in clean
-        for token in ("argon", "carbon", "hydrogen", "neon", "gemini-4")
+        token in clean for token in ("argon", "carbon", "hydrogen", "neon", "gemini-4")
     )
+
 
 TOOLS_TEMPLATES: dict[str, list[object]] = {
     "code_execution": [[]],
@@ -811,8 +811,7 @@ def encode_count_tokens_body(
         for p in c.parts
     )
     has_media_res = (
-        generation_config is not None
-        and generation_config.media_resolution is not None
+        generation_config is not None and generation_config.media_resolution is not None
     )
     if has_system or has_tools or has_media or has_media_res:
         generate_sub: list[object] = [
@@ -829,6 +828,11 @@ def encode_count_tokens_body(
         while len(generate_sub) > 2 and generate_sub[-1] is None:
             generate_sub.pop()
         payload: list[object] = [norm_model, None, generate_sub]
-        return json.dumps(payload, separators=(",", ":"), ensure_ascii=False), has_system
-    payload_simple: list[object] = [norm_model, [content.to_wire() for content in contents]]
+        return json.dumps(
+            payload, separators=(",", ":"), ensure_ascii=False
+        ), has_system
+    payload_simple: list[object] = [
+        norm_model,
+        [content.to_wire() for content in contents],
+    ]
     return json.dumps(payload_simple, separators=(",", ":"), ensure_ascii=False), False

@@ -423,9 +423,7 @@ def add_configured_api_key(
     """Thread-safely append a new API key entry to config.yaml. Raises ValueError on duplicate."""
     resolved = resolve_config_file(config_path)
     new_key = (
-        key.strip()
-        if key and key.strip()
-        else f"sk-aistudio-{secrets.token_hex(16)}"
+        key.strip() if key and key.strip() else f"sk-aistudio-{secrets.token_hex(16)}"
     )
     created_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
     clean_name = name.strip() if name.strip() else "API Key"
@@ -818,7 +816,11 @@ def get_configured_presets(
     if isinstance(raw_presets, list):
         return [p for p in raw_presets if isinstance(p, dict)]
     def_presets = default_config().get("account_presets")
-    return [p for p in def_presets if isinstance(p, dict)] if isinstance(def_presets, list) else []
+    return (
+        [p for p in def_presets if isinstance(p, dict)]
+        if isinstance(def_presets, list)
+        else []
+    )
 
 
 def get_configured_rotator_settings(

@@ -205,7 +205,11 @@ def _extract_grpc_details(raw_response: str) -> tuple[float | None, dict[str, st
                                 retry_secs = _parse_duration_seconds(
                                     float(m.group(1)), m.group(2)
                                 )
-                elif "ErrorInfo" in type_url and len(obj) >= 4 and isinstance(obj[3], list):
+                elif (
+                    "ErrorInfo" in type_url
+                    and len(obj) >= 4
+                    and isinstance(obj[3], list)
+                ):
                     for pair in obj[3]:
                         if (
                             isinstance(pair, list)
@@ -214,7 +218,11 @@ def _extract_grpc_details(raw_response: str) -> tuple[float | None, dict[str, st
                             and pair[1] is not None
                         ):
                             metadata[pair[0]] = str(pair[1])
-                elif "QuotaFailure" in type_url and len(obj) >= 2 and isinstance(obj[1], list):
+                elif (
+                    "QuotaFailure" in type_url
+                    and len(obj) >= 2
+                    and isinstance(obj[1], list)
+                ):
                     for viol in obj[1]:
                         if isinstance(viol, list) and len(viol) >= 2:
                             if isinstance(viol[0], str) and viol[0]:
@@ -348,24 +356,29 @@ def parse_quota_error_info(
 
     # Dimension classification: "token" | "request" | "unknown"
     dimension = "unknown"
-    if "token" in metric.casefold() or "tokens" in haystack or "token" in description.casefold():
+    if (
+        "token" in metric.casefold()
+        or "tokens" in haystack
+        or "token" in description.casefold()
+    ):
         dimension = "token"
-    elif "request" in metric.casefold() or "requests" in haystack or "request" in description.casefold():
+    elif (
+        "request" in metric.casefold()
+        or "requests" in haystack
+        or "request" in description.casefold()
+    ):
         dimension = "request"
 
-    is_minute_marker = (
-        "perminute" in quota_period_meta.casefold()
-        or any(
-            marker in haystack
-            for marker in (
-                "per minute",
-                "per_minute",
-                "perminute",
-                "per_min",
-                "/min",
-                "requests per minute",
-                "tokens per minute",
-            )
+    is_minute_marker = "perminute" in quota_period_meta.casefold() or any(
+        marker in haystack
+        for marker in (
+            "per minute",
+            "per_minute",
+            "perminute",
+            "per_min",
+            "/min",
+            "requests per minute",
+            "tokens per minute",
         )
     )
     is_daily = (

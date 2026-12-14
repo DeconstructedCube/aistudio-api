@@ -517,7 +517,11 @@ def _read_meta_dict(auth_file: str | Path | None) -> dict[str, object]:
         meta_path = p if p.name == "meta.json" else (p.parent / "meta.json")
         st = meta_path.stat()
         cached = _META_CACHE.get(meta_path)
-        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        if (
+            cached is not None
+            and cached[0] == st.st_mtime_ns
+            and cached[1] == st.st_size
+        ):
             return cached[2]
         parsed = json.loads(meta_path.read_text(encoding="utf-8"))
         if isinstance(parsed, dict):
@@ -546,6 +550,7 @@ def get_tier_from_meta(auth_file: str | Path | None) -> str:
     """Read benefit tier from meta.json adjacent to auth_file."""
     meta = _read_meta_dict(auth_file)
     return normalize_benefit_tier(str(meta.get("tier") or "Free")) if meta else "Free"
+
 
 def load_cookies_from_auth_file(auth_file: str | Path | None) -> dict[str, str]:
     """Read cookies from auth_file into a name-value dictionary."""

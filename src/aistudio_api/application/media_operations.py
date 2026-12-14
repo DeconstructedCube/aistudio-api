@@ -126,9 +126,7 @@ def _extract_imagen_predictions(raw_text: str) -> list[dict[str, object]]:
                 and isinstance(node[1], str)
                 and len(node[1]) > 32
             ):
-                predictions.append(
-                    {"mimeType": node[0], "bytesBase64Encoded": node[1]}
-                )
+                predictions.append({"mimeType": node[0], "bytesBase64Encoded": node[1]})
                 return
             for item in node:
                 _walk(item)

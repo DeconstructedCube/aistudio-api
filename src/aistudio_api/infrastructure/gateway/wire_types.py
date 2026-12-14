@@ -315,6 +315,7 @@ class AistudioPart:
     video_mode: int | None = None
     speech_metadata: dict[str, object] | None = None
     external_media_url: str | None = None
+
     def to_wire(self) -> list[object]:
         wire = JspbArray()
         if self.thought:
@@ -333,12 +334,16 @@ class AistudioPart:
             mime, b64 = self.inline_data
             wire[PartIndex.INLINE_DATA] = [mime, encode_wire_base64_str(b64)]
             if self.video_metadata:
-                wire[PartIndex.VIDEO_METADATA] = _encode_video_metadata_wire(self.video_metadata)
+                wire[PartIndex.VIDEO_METADATA] = _encode_video_metadata_wire(
+                    self.video_metadata
+                )
             if self.video_mode is not None:
                 wire[PartIndex.VIDEO_MODE] = self.video_mode
             return wire.compact()
         if self.video_metadata:
-            wire[PartIndex.VIDEO_METADATA] = _encode_video_metadata_wire(self.video_metadata)
+            wire[PartIndex.VIDEO_METADATA] = _encode_video_metadata_wire(
+                self.video_metadata
+            )
             if self.video_mode is not None:
                 wire[PartIndex.VIDEO_MODE] = self.video_mode
             return wire.compact()
@@ -385,6 +390,7 @@ class AistudioPart:
             sty = self.speech_metadata.get("style")
             wire[40] = [spk, sty] if sty else [spk]
         return wire.compact()
+
 
 def _encode_video_metadata_wire(vm: dict[str, object] | None) -> list[object] | None:
     if not isinstance(vm, dict) or not vm:

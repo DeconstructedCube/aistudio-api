@@ -47,7 +47,10 @@ def test_parse_429_minute_quota_error_exact_user_example() -> None:
         "Please retry in 14.380591984s."
     )
     info = parse_quota_error_info(msg)
-    assert info.metric == "generativelanguage.googleapis.com/generate_requests_per_model_per_user"
+    assert (
+        info.metric
+        == "generativelanguage.googleapis.com/generate_requests_per_model_per_user"
+    )
     assert info.limit == 10
     assert info.model == "gemini-4-neon"
     assert info.unit == "minute"
@@ -92,7 +95,9 @@ def test_account_rotator_observes_429_limits(tmp_path) -> None:
 
 
 def test_long_function_name_encoding_and_restoration() -> None:
-    long_name = "mcp__super_long_server_namespace__execute_complex_repository_analysis_tool_v2"
+    long_name = (
+        "mcp__super_long_server_namespace__execute_complex_repository_analysis_tool_v2"
+    )
     assert len(long_name) > 63
     rev: dict[str, str] = {}
     short = encode_playground_function_name(long_name, reverse_map=rev)
@@ -100,7 +105,11 @@ def test_long_function_name_encoding_and_restoration() -> None:
     assert rev[short] == long_name
 
     parts = to_gemini_parts(
-        [CandidatePart(kind="function_call", payload={"name": short, "args": {"a": 1}})],
+        [
+            CandidatePart(
+                kind="function_call", payload={"name": short, "args": {"a": 1}}
+            )
+        ],
         function_name_map=rev,
     )
     assert parts[0].functionCall is not None
@@ -136,9 +145,12 @@ def test_schema_defs_ref_resolution_and_required_backfill() -> None:
     item_wire = props["item"]
     raw_item_props = item_wire[6]
     assert isinstance(raw_item_props, list)
-    item_props = {str(entry[0]): entry[1] for entry in raw_item_props if isinstance(entry, list)}
+    item_props = {
+        str(entry[0]): entry[1] for entry in raw_item_props if isinstance(entry, list)
+    }
     assert "implicit_field" in item_props
     assert props["non_null"][3] is False
+
 
 def test_youtube_url_video_metadata_and_nano_banana3_image_config() -> None:
     req = GeminiGenerateContentRequest.model_validate(
@@ -148,7 +160,9 @@ def test_youtube_url_video_metadata_and_nano_banana3_image_config() -> None:
                     "role": "user",
                     "parts": [
                         {
-                            "fileData": {"fileUri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+                            "fileData": {
+                                "fileUri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                            },
                             "videoMetadata": {
                                 "startOffset": "10s",
                                 "endOffset": "30s",
@@ -210,7 +224,19 @@ async def test_streaming_gemini4_output_continuation_merges_rounds() -> None:
             yield ("status", 200)
             if round_idx == 0:
                 chunk = [
-                    [[[[[None, "Part 1 "]], "model"], 22, None, None, None, None, None, None, "cont_tok_1"]],
+                    [
+                        [
+                            [[[None, "Part 1 "]], "model"],
+                            22,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            "cont_tok_1",
+                        ]
+                    ],
                     None,
                     [100, 10, 110],
                 ]
@@ -281,7 +307,21 @@ def test_cached_content_store_and_webchannel_frames() -> None:
 
 def test_parse_response_chunk_extracts_continuation_token() -> None:
     cand = parse_response_chunk(
-        [[[[[[None, "abc"]], "model"], 22, None, None, None, None, None, None, "tok_xyz"]]]
+        [
+            [
+                [
+                    [[[None, "abc"]], "model"],
+                    22,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    "tok_xyz",
+                ]
+            ]
+        ]
     )
     assert cand.continuation_token == "tok_xyz"
     assert cand.finish_reason == 22
@@ -406,24 +446,38 @@ def test_parse_gemini_api_error_details_jspb_and_dimension_classification() -> N
     payload_fields: list[object] = [None] * 40
     # Field 29 (index 28): [repeated ICb]
     # ICb: Field 1 (subject), Field 2 (description), Field 3 (None), Field 4 (metric), Field 5 (period)
-    icb = ["models/gemini-4-hydrogen", "Daily token limit", None, "generativelanguage.googleapis.com/generate_content_tokens_per_model_per_user", "PerDay"]
+    icb = [
+        "models/gemini-4-hydrogen",
+        "Daily token limit",
+        None,
+        "generativelanguage.googleapis.com/generate_content_tokens_per_model_per_user",
+        "PerDay",
+    ]
     payload_fields[28] = [[icb]]
     # Field 33 (index 32): Timestamp [seconds, nanos]
     payload_fields[32] = [int(future_epoch), 0]
 
-    raw_grpc_body = json.dumps([
-        8,
-        "Quota exceeded.",
+    raw_grpc_body = json.dumps(
         [
-            ["type.googleapis.com/google.internal.alkali.applications.makersuite.v1.GeminiApiErrorDetails", payload_fields]
+            8,
+            "Quota exceeded.",
+            [
+                [
+                    "type.googleapis.com/google.internal.alkali.applications.makersuite.v1.GeminiApiErrorDetails",
+                    payload_fields,
+                ]
+            ],
         ]
-    ])
+    )
 
     info = parse_quota_error_info("Quota exceeded.", raw_grpc_body)
     assert info.dimension == "token"
     assert info.unit == "day"
     assert info.is_daily is True
-    assert info.metric == "generativelanguage.googleapis.com/generate_content_tokens_per_model_per_user"
+    assert (
+        info.metric
+        == "generativelanguage.googleapis.com/generate_content_tokens_per_model_per_user"
+    )
     assert info.description == "Daily token limit"
     assert info.retry_after_seconds is not None and info.retry_after_seconds > 0
 
@@ -444,16 +498,18 @@ def test_parse_gemini_api_error_details_jspb_and_dimension_classification() -> N
         "generativelanguage.googleapis.com/generate_requests_per_model_per_user",
     ]
     sparse_payload = [{29: [{1: [sparse_icb]}], 33: [near_reset_epoch, 0]}]
-    sparse_body = json.dumps([
-        8,
-        "Quota exceeded.",
+    sparse_body = json.dumps(
         [
+            8,
+            "Quota exceeded.",
             [
-                "type.googleapis.com/google.internal.alkali.applications.makersuite.v1.GeminiApiErrorDetails",
-                sparse_payload,
-            ]
-        ],
-    ])
+                [
+                    "type.googleapis.com/google.internal.alkali.applications.makersuite.v1.GeminiApiErrorDetails",
+                    sparse_payload,
+                ]
+            ],
+        ]
+    )
     sparse_info = parse_quota_error_info("Quota exceeded.", sparse_body)
     assert sparse_info.dimension == "request"
     assert sparse_info.unit == "day"

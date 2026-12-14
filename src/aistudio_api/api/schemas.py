@@ -59,6 +59,7 @@ class GeminiVideoMetadata(BaseModel):
         default=None, validation_alias=AliasChoices("videoMode", "video_mode")
     )
 
+
 class GeminiSpeechMetadata(BaseModel):
     speaker: str | None = None
     style: str | None = None
@@ -142,6 +143,7 @@ class GeminiTool(BaseModel):
             "function_declaration",
         ),
     )
+
     @field_validator("functionDeclarations", mode="before")
     @classmethod
     def _coerce_function_declarations(cls, v: object) -> object:
@@ -314,6 +316,7 @@ class GeminiCountTokensRequest(BaseModel):
         default=None,
         validation_alias=AliasChoices("cachedContent", "cached_content"),
     )
+
 
 class GeminiDecisionQuestion(BaseModel):
     type: str

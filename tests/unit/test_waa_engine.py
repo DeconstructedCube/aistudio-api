@@ -317,6 +317,7 @@ async def test_local_signer_process_stream_request_and_ipc_transport(tmp_path):
     import base64
 
     from aistudio_api.infrastructure.gateway.transport import HTTPStreamTransport
+
     fake_bin = tmp_path / "waa-signer"
     fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
     fake_bin.chmod(0o755)

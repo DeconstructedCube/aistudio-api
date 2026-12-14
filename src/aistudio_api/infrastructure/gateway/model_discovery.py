@@ -287,7 +287,9 @@ class ModelDiscoveryService:
                         t_key = (getattr(acc, "tier", "Free") or "Free").strip()
                         if t_key in seen_tiers and len(candidates) >= 1:
                             continue
-                        apath = store.get_auth_path_optional(acc.id, require_exists=True)
+                        apath = store.get_auth_path_optional(
+                            acc.id, require_exists=True
+                        )
                         if not apath:
                             continue
                         cdict = load_cookies_from_auth_file(apath)
@@ -674,7 +676,13 @@ class ModelDiscoveryService:
 
             # 过滤支持内容生成、决策评估、实时语音或预测的模型
             if not any(
-                m_str in ("generateContent", "createDecision", "bidiGenerateContent", "predict")
+                m_str
+                in (
+                    "generateContent",
+                    "createDecision",
+                    "bidiGenerateContent",
+                    "predict",
+                )
                 or "generateContent" in m_str
                 or "createDecision" in m_str
                 for m_str in (str(m) for m in methods)

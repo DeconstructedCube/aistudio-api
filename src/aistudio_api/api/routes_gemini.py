@@ -119,7 +119,10 @@ async def count_tokens(
         )
         expanded, cached_tokens = _expand_cached_request(base_req)
         req = GeminiCountTokensRequest(generateContentRequest=expanded)
-    elif req.generateContentRequest is not None and req.generateContentRequest.cachedContent:
+    elif (
+        req.generateContentRequest is not None
+        and req.generateContentRequest.cachedContent
+    ):
         expanded, cached_tokens = _expand_cached_request(req.generateContentRequest)
         req = GeminiCountTokensRequest(generateContentRequest=expanded)
     res = await handle_gemini_count_tokens(model_path, req, client)
@@ -279,7 +282,9 @@ async def create_cached_content(
 @router.get("/v1beta/cachedContents")
 @router.get("/v1/cachedContents")
 async def list_cached_contents():
-    return {"cachedContents": [e.to_metadata() for e in cached_content_store.list_all()]}
+    return {
+        "cachedContents": [e.to_metadata() for e in cached_content_store.list_all()]
+    }
 
 
 @router.get("/v1beta/cachedContents/{cache_id:path}")
@@ -342,9 +347,7 @@ async def predict_imagen(
             400, detail={"message": str(exc), "type": "bad_request"}
         ) from exc
     except RequestError as exc:
-        raise HTTPException(
-            exc.status or 502, detail={"message": str(exc)}
-        ) from exc
+        raise HTTPException(exc.status or 502, detail={"message": str(exc)}) from exc
 
 
 @router.post("/v1beta/{model_path:path}:predictLongRunning")

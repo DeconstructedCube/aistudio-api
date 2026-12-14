@@ -270,7 +270,9 @@ class StreamingGateway:
                 if is_login_redirect_payload(head_sample):
                     raise SessionExpiredError("登录态已失效: 被重定向至 Google 登录页")
                 if is_html_payload(head_sample):
-                    raise TransportError("upstream returned HTML error page on HTTP 200")
+                    raise TransportError(
+                        "upstream returned HTML error page on HTTP 200"
+                    )
 
             cumulative_usage = merge_continuation_usage(cumulative_usage, latest_usage)
 

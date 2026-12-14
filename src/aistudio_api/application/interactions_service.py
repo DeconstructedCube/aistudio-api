@@ -133,7 +133,9 @@ def _input_to_gemini_contents(
                             if isinstance(sub, str):
                                 turn_parts.append({"text": sub})
                             elif isinstance(sub, dict):
-                                turn_parts.append(_convert_interaction_content_part(sub))
+                                turn_parts.append(
+                                    _convert_interaction_content_part(sub)
+                                )
                         if turn_parts:
                             contents.append({"role": role, "parts": turn_parts})
                 else:
@@ -207,7 +209,10 @@ async def create_interaction(
     sys_text = body.get("system_instruction")
     gen_req_dict: dict[str, object] = {"contents": contents}
     if isinstance(sys_text, str) and sys_text.strip():
-        gen_req_dict["systemInstruction"] = {"role": "user", "parts": [{"text": sys_text}]}
+        gen_req_dict["systemInstruction"] = {
+            "role": "user",
+            "parts": [{"text": sys_text}],
+        }
     if isinstance(body.get("generation_config"), dict):
         gen_req_dict["generationConfig"] = body["generation_config"]
     if isinstance(body.get("tools"), list):
@@ -225,7 +230,9 @@ async def create_interaction(
     interaction_store.put(rec)
 
     if not bool(body.get("stream")):
-        resp = await handle_gemini_generate_content(model, gem_req, client, stream=False)
+        resp = await handle_gemini_generate_content(
+            model, gem_req, client, stream=False
+        )
         dumped = resp.model_dump(mode="json", exclude_none=True)  # type: ignore[union-attr]
         cands = dumped.get("candidates") or []
         raw_parts = (

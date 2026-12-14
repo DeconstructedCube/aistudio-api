@@ -13,6 +13,7 @@ from aistudio_api.infrastructure.utils.logger import get_logger
 logger = get_logger("orchestrator")
 MAX_RETRIES = 5
 
+
 def get_max_retries() -> int:
     """Resolve effective max_retries from config.yaml (or respect test-monkeypatched MAX_RETRIES)."""
     if MAX_RETRIES != 5:
@@ -588,6 +589,7 @@ def record_rotator_event(
         rotator.record_auth_error(target_account_id, model=model)
     elif event == "error":
         rotator.record_error(target_account_id, model=model)
+
 
 __all__ = [
     "MAX_RETRIES",

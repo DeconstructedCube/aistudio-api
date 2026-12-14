@@ -93,7 +93,12 @@ def merge_audio_candidate_parts(parts: list[CandidatePart]) -> list[CandidatePar
     pending_payload: dict[str, object] | None = None
 
     def _flush() -> None:
-        nonlocal pending_pcm, pending_kind, pending_thought, pending_sig, pending_payload
+        nonlocal \
+            pending_pcm, \
+            pending_kind, \
+            pending_thought, \
+            pending_sig, \
+            pending_payload
         if not pending_pcm:
             return
         merged_wav = pcm_to_wav(b"".join(pending_pcm), sample_rate=24000)

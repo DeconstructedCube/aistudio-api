@@ -166,8 +166,7 @@ class CallHistoryStore:
         path = resolve_call_history_file()
         with self._lock:
             snapshot = [
-                json.dumps(rec.to_dict(), ensure_ascii=False)
-                for rec in self._records
+                json.dumps(rec.to_dict(), ensure_ascii=False) for rec in self._records
             ]
             self._dirty_count = 0
             self._last_saved = time.time()

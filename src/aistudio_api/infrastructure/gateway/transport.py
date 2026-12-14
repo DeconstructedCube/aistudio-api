@@ -383,6 +383,7 @@ class HTTPStreamTransport:
             return self._ipc_process
         proc = get_signer_process()
         return proc if proc.is_running else None
+
     async def close(self) -> None:
         client = self._client
         self._client = None

@@ -148,9 +148,7 @@ async def logging_and_dump_middleware(request: Request, call_next):
                 raise
             finally:
                 total_ms = (time.perf_counter() - start_time) * 1000
-                resp_text = b"".join(captured_chunks).decode(
-                    "utf-8", errors="replace"
-                )
+                resp_text = b"".join(captured_chunks).decode("utf-8", errors="replace")
                 if total_size > max_capture_bytes:
                     resp_text += f"\n... [truncated dump at {max_capture_bytes} of {total_size} bytes]"
                 s_acc_id, s_auth_user = get_current_request_account()

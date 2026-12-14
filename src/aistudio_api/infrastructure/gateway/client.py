@@ -58,6 +58,7 @@ class PreparedRequest:
     max_tokens: int | None = None
     function_name_map: dict[str, str] | None = None
 
+
 class AIStudioClient:
     def __init__(self):
         from aistudio_api.infrastructure.gateway.streaming import StreamingGateway
@@ -444,5 +445,6 @@ class AIStudioClient:
         if is_html_payload(raw_text):
             raise TransportError("upstream returned HTML error page on HTTP 200")
         return parse_count_tokens_response(raw_text, has_system_instruction=has_system)
+
 
 __all__ = ["AIStudioClient", "PreparedRequest"]

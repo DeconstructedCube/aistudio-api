@@ -472,6 +472,7 @@ class LocalSignerProcess:
                         {"event": "error", "ok": False, "error": close_reason}
                     )
             self._streams.clear()
+
     async def _read_stderr_loop(self) -> None:
         proc = self._proc
         if proc is None or proc.stderr is None:
@@ -541,7 +542,6 @@ class LocalSignerProcess:
         except Exception:
             self._pending.pop(req_id, None)
             raise
-
 
     async def _send_cancel(self, target_id: int) -> None:
         proc = self._proc
@@ -616,6 +616,7 @@ class LocalSignerProcess:
             self._streams.pop(req_id, None)
             if not finished:
                 await self._send_cancel(req_id)
+
     async def health(self, *, timeout: float = 5.0) -> dict[str, object]:
         """Query local IPC signer health and active worker count."""
         return await self.request("health", timeout=timeout)
@@ -663,6 +664,7 @@ class LocalSignerProcess:
                 fut.cancel()
         self._pending.clear()
         self._streams.clear()
+
     def stop_sync(self) -> None:
         """Best-effort synchronous cleanup for interpreter exit (atexit)."""
         proc = self._proc

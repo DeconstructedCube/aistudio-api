@@ -172,9 +172,7 @@ def record_request_rotator_event(
     """只记录本次请求的当前代际账号，未知或已删除来源不影响新活跃账号。"""
     emit_event = record_event or account_orchestrator.record_rotator_event
     if request_ctx is None:
-        emit_event(
-            event, model=model, usage=usage, daily=daily, quota_info=quota_info
-        )
+        emit_event(event, model=model, usage=usage, daily=daily, quota_info=quota_info)
         return
     if not request_ctx.auth_file:
         return
@@ -291,9 +289,8 @@ class Auth403RetryManager:
                 or not acc.enabled
                 or not account_svc.is_cookie_generation_current(acc_id, ctx.cookie_id)
                 or ctx.auth_user != acc.auth_user
-                or cookie_parser.normalize_benefit_tier(
-                    ctx.tier
-                ) != cookie_parser.normalize_benefit_tier(acc.tier)
+                or cookie_parser.normalize_benefit_tier(ctx.tier)
+                != cookie_parser.normalize_benefit_tier(acc.tier)
             ):
                 self.pinned_ctx = None
                 self.current_prepared = None
@@ -686,9 +683,7 @@ async def handle_attempt_exception(
 
     if isinstance(exc, UsageLimitExceeded):
         upstream_detail = clean_upstream_error_message(str(exc))
-        quota_info = exc.quota_info or parse_quota_error_info(
-            upstream_detail, str(exc)
-        )
+        quota_info = exc.quota_info or parse_quota_error_info(upstream_detail, str(exc))
         is_daily_msg = quota_info.is_daily or is_daily_quota_message(upstream_detail)
         runtime_state.record(target_model, "rate_limited")
         record_request_rotator_event(
@@ -711,9 +706,7 @@ async def handle_attempt_exception(
             stream=stream,
             duration_ms=duration_ms,
             error_message=upstream_detail,
-            cooldown_seconds=round(cooldown_applied)
-            if cooldown_applied > 0
-            else None,
+            cooldown_seconds=round(cooldown_applied) if cooldown_applied > 0 else None,
             limit_unit=quota_info.unit,
             limit_value=quota_info.limit,
             dimension=quota_info.dimension,
@@ -735,9 +728,7 @@ async def handle_attempt_exception(
         if (
             not has_yielded_data
             and attempt < max_retries - 1
-            and await do_switch(
-                model=target_model, failed_account_id=failed_id
-            )
+            and await do_switch(model=target_model, failed_account_id=failed_id)
         ):
             logger.warning(
                 "触发 429 限流，切换账号重试 (%d/%d): model=%s",
@@ -828,9 +819,7 @@ async def handle_attempt_exception(
                 max_retries,
                 exc,
             )
-            if await do_switch(
-                model=target_model, failed_account_id=failed_id
-            ):
+            if await do_switch(model=target_model, failed_account_id=failed_id):
                 logger.info("已切换账号重试 (%d/%d)", attempt + 1, max_retries)
                 return True
         runtime_state.record(target_model, "errors")
@@ -867,9 +856,7 @@ async def handle_attempt_exception(
                     max_retries,
                     clean_msg,
                 )
-                if await do_switch(
-                    model=target_model, failed_account_id=failed_id
-                ):
+                if await do_switch(model=target_model, failed_account_id=failed_id):
                     return True
             runtime_state.record(target_model, "errors")
             record_request_rotator_event(
