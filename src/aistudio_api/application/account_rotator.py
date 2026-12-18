@@ -29,34 +29,40 @@ if TYPE_CHECKING:
 logger = get_logger("rotator")
 
 
+def _load_pacific_tz() -> ZoneInfo | None:
+    try:
+        return ZoneInfo("America/Los_Angeles")
+    except Exception:
+        return None
+
+
+_PACIFIC_TZ: ZoneInfo | None = _load_pacific_tz()
+
+
 def get_pacific_date_key(ts: float | None = None) -> str:
     """获取美西太平洋时间（America/Los_Angeles）日期键值 YYYY-MM-DD。"""
-    try:
-        tz = ZoneInfo("America/Los_Angeles")
-        dt = datetime.fromtimestamp(ts or time.time(), tz=tz)
+    if _PACIFIC_TZ is not None:
+        dt = datetime.fromtimestamp(ts or time.time(), tz=_PACIFIC_TZ)
         return dt.strftime("%Y-%m-%d")
-    except Exception:
-        dt = datetime.fromtimestamp((ts or time.time()) - 28800, tz=UTC)
-        return dt.strftime("%Y-%m-%d")
+    dt = datetime.fromtimestamp((ts or time.time()) - 28800, tz=UTC)
+    return dt.strftime("%Y-%m-%d")
 
 
 def get_seconds_until_pacific_midnight() -> float:
     """获取距离下一次美西太平洋时间午夜 00:00 的秒数。"""
-    try:
-        tz = ZoneInfo("America/Los_Angeles")
-        now_dt = datetime.now(tz)
+    if _PACIFIC_TZ is not None:
+        now_dt = datetime.now(_PACIFIC_TZ)
         tomorrow_dt = (now_dt + timedelta(days=1)).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
         return max(0.0, (tomorrow_dt - now_dt).total_seconds())
-    except Exception:
-        # 保底计算
-        now = time.time()
-        pacific_offset = -28800  # UTC-8
-        now_pacific = now + pacific_offset
-        seconds_in_day = 86400
-        remaining = seconds_in_day - (int(now_pacific) % seconds_in_day)
-        return float(remaining)
+    # 保底计算
+    now = time.time()
+    pacific_offset = -28800  # UTC-8
+    now_pacific = now + pacific_offset
+    seconds_in_day = 86400
+    remaining = seconds_in_day - (int(now_pacific) % seconds_in_day)
+    return float(remaining)
 
 
 def normalize_model_key(model: str | None) -> str | None:
@@ -922,6 +928,7 @@ class AccountRotator:
         current_account_id: str | None,
         *,
         has_under_threshold_alt: bool = True,
+        rot_cfg: dict[str, object] | None = None,
     ) -> float:
         """评估候选账号权重，综合考虑配额使用率、订阅层级、错误历史与空闲时间，选择成本最低的可用账号。"""
         m_stats = stats.get_model_daily(model)
@@ -930,7 +937,8 @@ class AccountRotator:
         # 1. 配额消耗比 (请求次数与 Token 数取最大消耗比，超额不禁用，仅增加成本分)
         exhaustion_rate = self._candidate_exhaustion_rate(account, stats, model)
         # 2. 调度配置与加权读取 (严格由 config.yaml 驱动，禁止硬编码与 fallback)
-        rot_cfg = get_configured_rotator_settings()
+        if rot_cfg is None:
+            rot_cfg = get_configured_rotator_settings()
         raw_weights = rot_cfg["tier_weights"]
         if not isinstance(raw_weights, dict):
             raise RuntimeError("rotator 配置缺少 tier_weights 配置块")
@@ -987,7 +995,7 @@ class AccountRotator:
         if stats is None:
             return
         stats.clear_auth_errors()
-        self.save_state()
+        self._schedule_debounced_save(0.5)
 
     async def get_next_account(
         self,
@@ -1111,6 +1119,7 @@ class AccountRotator:
                         model,
                         current_account_id,
                         has_under_threshold_alt=has_under_threshold_alt,
+                        rot_cfg=rot_cfg,
                     ),
                     self._last_dispatch_seq.get(item[0].id, 0)
                     if strategy != "sticky"
@@ -1183,7 +1192,7 @@ class AccountRotator:
         if account_id not in self._stats:
             self._stats[account_id] = AccountStats(account_id=account_id)
         self._stats[account_id].record_error(model)
-        self.save_state()
+        self._schedule_debounced_save(0.5)
 
     def record_auth_error(
         self,
@@ -1197,7 +1206,7 @@ class AccountRotator:
             "账号 %s 触发 HTTP 403",
             account_id,
         )
-        self.save_state()
+        self._schedule_debounced_save(0.5)
 
     def record_session_expired(
         self,
@@ -1208,7 +1217,7 @@ class AccountRotator:
             self._stats[account_id] = AccountStats(account_id=account_id)
         self._stats[account_id].record_session_expired(model)
         logger.error("账号 %s 登录态失效，已隔离", account_id)
-        self.save_state()
+        self._schedule_debounced_save(0.5)
 
     def clear_cooldown(self, account_id: str, model: str | None = None) -> None:
         """清除指定账号的 429 锁定。"""

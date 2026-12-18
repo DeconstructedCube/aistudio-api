@@ -69,11 +69,12 @@ function handleLogout() {
   >
     <!-- Logo Header -->
     <div class="h-16 px-6 border-b border-gray-100 flex items-center gap-3">
-      <div class="w-8 h-8 rounded-xl bg-brand-500 text-white font-bold text-sm flex items-center justify-center shadow-xs">
+      <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-brand-500 to-emerald-600 text-white font-bold text-sm flex items-center justify-center shadow-sm shadow-brand-500/20">
         AI
       </div>
       <div class="flex flex-col">
-        <span class="font-bold text-sm text-gray-900 leading-none">AI Studio Proxy</span>
+        <span class="font-bold text-sm text-gray-900 leading-tight">AI Studio Proxy</span>
+        <span class="text-[11px] text-gray-400 font-medium leading-tight">Gemini Gateway</span>
       </div>
     </div>
 
@@ -84,9 +85,9 @@ function handleLogout() {
         :key="item.path"
         type="button"
         :class="[
-          'w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors text-left cursor-pointer',
+          'w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all text-left cursor-pointer',
           route.path === item.path
-            ? 'bg-brand-50 text-brand-700 font-semibold'
+            ? 'bg-brand-50/90 text-brand-700 font-semibold ring-1 ring-brand-200/70 shadow-2xs'
             : 'text-gray-600 hover:bg-gray-100/80 hover:text-gray-900',
         ]"
         @click="handleNav(item.path)"

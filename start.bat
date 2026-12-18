@@ -45,8 +45,14 @@ set "PORT_ARG=%AISTUDIO_PORT%"
 if "%PORT_ARG%"=="" set "PORT_ARG=8080"
 set "PATH=%USERPROFILE%\.local\bin;%USERPROFILE%\.cargo\bin;%PATH%"
 
-echo [aistudio-api] Starting server at http://localhost:%PORT_ARG% ...
-"%VENV_PY%" "%~dp0main.py" server --port %PORT_ARG% %*
+echo %* | findstr /C:"--port" >nul
+if errorlevel 1 (
+    echo [aistudio-api] Starting server at http://localhost:%PORT_ARG% ...
+    "%VENV_PY%" "%~dp0main.py" server --port %PORT_ARG% %*
+) else (
+    echo [aistudio-api] Starting server with custom arguments: %* ...
+    "%VENV_PY%" "%~dp0main.py" server %*
+)
 set "EXIT_CODE=%ERRORLEVEL%"
 
 if %EXIT_CODE% neq 0 (

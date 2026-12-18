@@ -45,8 +45,9 @@ function setupGlobalVisibilityListener() {
       for (const task of activeTasks.values()) {
         if (!task.paused) {
           task.failureCount = 0
-          void runTask(task)
-          scheduleNext(task)
+          void runTask(task).then(() => {
+            scheduleNext(task)
+          })
         }
       }
     }

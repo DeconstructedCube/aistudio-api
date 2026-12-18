@@ -121,15 +121,15 @@ async def _do_generate_content(
     max_retries = _effective_max_retries()
     total_attempts = max_retries + AUTH_403_MAX_RETRIES
     ordinary_attempt = 0
+    normalized = normalize_gemini_request(req, model_path)
 
     for attempt in range(total_attempts):
         if ordinary_attempt >= max_retries:
             break
-        normalized = None
         request_ctx: SessionContext | None = None
+        inflight_acc_id: str | None = None
         attempt_start = time.perf_counter()
         try:
-            normalized = normalize_gemini_request(req, model_path)
             ensured_ctx = await ensure_active_account(attempt, model=model_path)
             effective_ctx = auth_manager.resolve_pinned_context(client) or (
                 ensured_ctx
@@ -137,7 +137,9 @@ async def _do_generate_content(
                 else request_context_snapshot(client)
             )
             request_ctx = effective_ctx
-            request_account(request_ctx)
+            _, inflight_acc_id = request_account(request_ctx)
+            if inflight_acc_id and runtime_state.rotator is not None:
+                runtime_state.rotator.acquire_inflight(inflight_acc_id)
             logger.info(
                 "非流式请求: model=%s, 轮数=%d, 尝试=%d/%d",
                 normalized.model,
@@ -256,6 +258,9 @@ async def _do_generate_content(
                 auth_manager.pinned_ctx = None
                 continue
             raise
+        finally:
+            if inflight_acc_id and runtime_state.rotator is not None:
+                runtime_state.rotator.release_inflight(inflight_acc_id)
 
     error = last_error or TransportError("Request retry budget exhausted.")
     status_code, message, _ = classify_gemini_error_payload(error)
@@ -345,6 +350,7 @@ def _build_gemini_streaming_response(
             max_retries = _effective_max_retries()
             total_attempts = max_retries + AUTH_403_MAX_RETRIES
             ordinary_attempt = 0
+            normalized = normalize_gemini_request(req, model_path)
             for stream_attempt in range(total_attempts):
                 if ordinary_attempt >= max_retries:
                     break
@@ -357,8 +363,8 @@ def _build_gemini_streaming_response(
                 saw_terminal_finish_reason = False
                 attempt_start = time.perf_counter()
                 ttft_ms = None
+                inflight_acc_id: str | None = None
                 try:
-                    normalized = normalize_gemini_request(req, model_path)
                     ensured_ctx = await ensure_active_account(
                         stream_attempt, model=model_path
                     )
@@ -368,7 +374,9 @@ def _build_gemini_streaming_response(
                         else request_context_snapshot(client)
                     )
                     request_ctx = effective_ctx
-                    request_account(request_ctx)
+                    _, inflight_acc_id = request_account(request_ctx)
+                    if inflight_acc_id and runtime_state.rotator is not None:
+                        runtime_state.rotator.acquire_inflight(inflight_acc_id)
                     force_recreate = auth_manager.force_recreate_signer
                     auth_manager.force_recreate_signer = False
                     prepared = await prepare_content_request(
@@ -542,6 +550,9 @@ def _build_gemini_streaming_response(
                         auth_manager.pinned_ctx = None
                         continue
                     raise
+                finally:
+                    if inflight_acc_id and runtime_state.rotator is not None:
+                        runtime_state.rotator.release_inflight(inflight_acc_id)
 
             if not stream_completed and last_stream_error is not None:
                 raise last_stream_error
@@ -619,6 +630,7 @@ async def handle_gemini_decisions(
         if ordinary_attempt >= max_retries:
             break
         request_ctx: SessionContext | None = None
+        inflight_acc_id: str | None = None
         attempt_start = time.perf_counter()
         try:
             ensured_ctx = await ensure_active_account(attempt, model=norm_model)
@@ -628,7 +640,9 @@ async def handle_gemini_decisions(
                 else request_context_snapshot(client)
             )
             request_ctx = effective_ctx
-            request_account(request_ctx)
+            _, inflight_acc_id = request_account(request_ctx)
+            if inflight_acc_id and runtime_state.rotator is not None:
+                runtime_state.rotator.acquire_inflight(inflight_acc_id)
             logger.info(
                 "Decisions 请求: model=%s, questions=%d, 尝试=%d/%d",
                 norm_model,
@@ -756,6 +770,9 @@ async def handle_gemini_decisions(
                 auth_manager.pinned_ctx = None
                 continue
             raise
+        finally:
+            if inflight_acc_id and runtime_state.rotator is not None:
+                runtime_state.rotator.release_inflight(inflight_acc_id)
 
     error = last_error or TransportError("Request retry budget exhausted.")
     status_code, message, _ = classify_gemini_error_payload(error)

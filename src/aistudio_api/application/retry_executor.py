@@ -847,6 +847,14 @@ async def handle_attempt_exception(
     if isinstance(exc, RequestError):
         clean_msg = clean_upstream_error_message(str(exc))
         status_code = exc.status if exc.status > 0 else 500
+        if status_code == 503:
+            # 谷畜高负载 503 仍计入账号当日使用次数（即使后续切号重试成功）
+            record_request_rotator_event(
+                "error",
+                model=target_model,
+                request_ctx=request_ctx,
+                record_event=record_event,
+            )
         if status_code in (500, 502, 503, 504):
             if not has_yielded_data and attempt < max_retries - 1:
                 logger.warning(
@@ -859,12 +867,13 @@ async def handle_attempt_exception(
                 if await do_switch(model=target_model, failed_account_id=failed_id):
                     return True
             runtime_state.record(target_model, "errors")
-            record_request_rotator_event(
-                "error",
-                model=target_model,
-                request_ctx=request_ctx,
-                record_event=record_event,
-            )
+            if status_code != 503:
+                record_request_rotator_event(
+                    "error",
+                    model=target_model,
+                    request_ctx=request_ctx,
+                    record_event=record_event,
+                )
         error_type = (
             "bad_request"
             if status_code == 400

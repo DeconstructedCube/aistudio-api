@@ -13,14 +13,16 @@ withDefaults(defineProps<Props>(), {
 </script>
 
 <template>
-  <div class="bg-white border border-gray-200/80 rounded-2xl p-5 shadow-xs transition-all hover:shadow-md hover:border-gray-300">
-    <div class="flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+  <div class="group bg-white border border-gray-200/80 rounded-2xl p-5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md hover:border-gray-300/90">
+    <div class="flex items-center justify-between text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2.5">
       <span>{{ label }}</span>
-      <slot name="icon" />
+      <span class="p-1.5 rounded-lg bg-gray-50 group-hover:bg-gray-100/80 transition-colors">
+        <slot name="icon" />
+      </span>
     </div>
     <div class="flex items-baseline gap-2">
       <div
-        class="text-2xl font-bold tracking-tight truncate max-w-full"
+        class="text-2xl font-bold tracking-tight tabular-nums truncate max-w-full"
         :class="{
           'text-gray-900': color === 'default',
           'text-emerald-600': color === 'green',
@@ -33,7 +35,7 @@ withDefaults(defineProps<Props>(), {
       </div>
       <span
         v-if="subValue"
-        class="text-xs text-gray-400 font-medium"
+        class="text-xs text-gray-400 font-medium tabular-nums shrink-0"
       >{{ subValue }}</span>
     </div>
   </div>

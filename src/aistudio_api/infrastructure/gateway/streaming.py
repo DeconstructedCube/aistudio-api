@@ -80,6 +80,7 @@ class StreamingGateway:
             status_code = 0
             accumulated_text_parts: list[str] = []
             accumulated_text_len = 0
+            policy_prefix_checked = False
 
             def emit_parsed_chunk(
                 parsed_chunk: list[object],
@@ -91,7 +92,8 @@ class StreamingGateway:
                     latest_raw_finish_reason, \
                     latest_continuation_token, \
                     latest_response_id, \
-                    accumulated_text_len
+                    accumulated_text_len, \
+                    policy_prefix_checked
                 events: list[tuple[str, object | None]] = []
                 usage = parse_chunk_usage(parsed_chunk)
                 if usage:
@@ -158,10 +160,14 @@ class StreamingGateway:
                         if part.text and accumulated_text_len < 512:
                             _acc_parts.append(part.text)
                             accumulated_text_len += len(part.text)
-                        if is_upstream_policy_block_text("".join(_acc_parts)):
-                            raise RequestError(
-                                400, "Upstream prompt blocked by Google policy"
-                            )
+                            policy_prefix_checked = False
+                        if not policy_prefix_checked:
+                            if is_upstream_policy_block_text("".join(_acc_parts)):
+                                raise RequestError(
+                                    400, "Upstream prompt blocked by Google policy"
+                                )
+                            if accumulated_text_len >= 512:
+                                policy_prefix_checked = True
                         if part.thought_signature:
                             events.append(
                                 (

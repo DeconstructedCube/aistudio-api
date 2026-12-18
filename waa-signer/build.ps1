@@ -343,12 +343,12 @@ if ($zigExe) {
     Write-Host ">>> 检测到 Zig 编译器: $zigExe ($(& $zigExe version))" -ForegroundColor Green
     $CC = "zig cc -target x86_64-windows-gnu"
     $CXX = "zig c++ -target x86_64-windows-gnu"
-    $ExtLdFlags = "-Wl,--strip-all"
+    $ExtLdFlags = "-static -Wl,--strip-all"
 } elseif ($mingwClang) {
     Write-Host ">>> 检测到 llvm-mingw 编译器: $($mingwClang.Source)" -ForegroundColor Green
     $CC = "x86_64-w64-mingw32-clang"
     $CXX = "x86_64-w64-mingw32-clang++"
-    $ExtLdFlags = "-Wl,--strip-all"
+    $ExtLdFlags = "-static -Wl,--strip-all"
 } else {
     Write-Host "错误: 未能自动就绪 Zig $ZIG_VERSION+ 或 llvm-mingw 编译器。" -ForegroundColor Red
     exit 1
@@ -468,11 +468,31 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "错误: 编译 waa-signer.exe 失败！" -ForegroundColor Red
     exit $LASTEXITCODE
 }
-Move-Item -Path $TmpExe -Destination $OutExe -Force
 
-& $OutExe -check >$null 2>$null
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "错误: 编译产物自检失败 ($OutExe -check)" -ForegroundColor Red
+# 若旧版 waa-signer.exe 仍在后台运行，先尝试结束以免替换被文件锁拒绝
+Get-Process -Name "waa-signer" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+try {
+    Move-Item -Path $TmpExe -Destination $OutExe -Force -ErrorAction Stop
+} catch {
+    Remove-Item $TmpExe -Force -ErrorAction SilentlyContinue
+    Write-Host "错误: 替换 $OutExe 失败（文件可能被占用或被安全软件拦截）: $_" -ForegroundColor Red
+    exit 1
+}
+
+# 使用仅包含 Windows 系统目录的纯净 PATH 执行自检，确保产物无任何第三方 DLL（如 libwinpthread/libc++/libstdc++）动态依赖
+$savedPath = $env:Path
+$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+$checkOut = ""
+$checkCode = 1
+try {
+    $checkOut = (& $OutExe -check 2>&1 | Out-String).Trim()
+    $checkCode = $LASTEXITCODE
+} finally {
+    $env:Path = $savedPath
+}
+if ($checkCode -ne 0 -or $checkOut -notmatch '"mode"\s*:\s*"ipc"') {
+    Write-Host "错误: 编译产物自检失败 (exit=$checkCode, out=$checkOut)" -ForegroundColor Red
+    Write-Host "提示: 若提示缺少 DLL (0xC0000135 / -1073741515)，请加 -ForceDownload 重新静态链接编译。" -ForegroundColor Yellow
     exit 1
 }
 

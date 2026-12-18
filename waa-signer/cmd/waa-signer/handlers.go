@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Mag1cFall/AIStudio2API/internal/aistudio"
 )
@@ -262,6 +263,7 @@ type ipcResponse struct {
 	Status    int               `json:"status,omitempty"`
 	Body      string            `json:"body,omitempty"`
 	Data      string            `json:"data,omitempty"`
+	Encoding  string            `json:"encoding,omitempty"`
 	Error     string            `json:"error,omitempty"`
 }
 
@@ -484,12 +486,20 @@ func handleSendRPC(
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			if writeErr := writeLine(ipcResponse{
+			chunk := buf[:n]
+			respChunk := ipcResponse{
 				ID:    reqID,
 				Event: "chunk",
 				OK:    true,
-				Data:  base64.StdEncoding.EncodeToString(buf[:n]),
-			}); writeErr != nil {
+			}
+			if utf8.Valid(chunk) {
+				respChunk.Data = string(chunk)
+				respChunk.Encoding = "utf8"
+			} else {
+				respChunk.Data = base64.StdEncoding.EncodeToString(chunk)
+				respChunk.Encoding = "base64"
+			}
+			if writeErr := writeLine(respChunk); writeErr != nil {
 				return
 			}
 		}

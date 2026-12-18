@@ -514,3 +514,55 @@ async def test_ensure_active_account_http_exception_not_converted_to_500(
     error = await _error(request_runtime, stream)
     assert error["code"] == status_code
     assert error["message"] == "pool exhausted"
+
+
+@pytest.mark.asyncio
+async def test_transient_503_counts_toward_account_daily_usage_on_retry(
+    request_runtime, monkeypatch, tmp_path
+):
+    from aistudio_api.application.account_rotator import AccountStats
+
+    stats = AccountStats(account_id="acc_503")
+    acc_meta = AccountMeta(
+        id="acc_503", name="acc_503", email="a@b.com", created_at="2026-01-01"
+    )
+    fake_svc = MagicMock()
+    fake_svc.get_account.return_value = acc_meta
+    fake_svc.is_cookie_generation_current.return_value = True
+    monkeypatch.setattr(gemini.runtime_state, "account_service", fake_svc)
+    monkeypatch.setattr(gemini.runtime_state, "rotator", MagicMock())
+    monkeypatch.setattr(
+        request_runtime.client.prepare_request,
+        "return_value",
+        PreparedRequest(
+            url="https://example.test/rpc",
+            headers={},
+            body="[]",
+            model="models/synthetic-model",
+            ctx=SessionContext(
+                auth_file=str(tmp_path / "accounts" / "acc_503" / "auth.json"),
+                cookies={"SID": "synthetic_sid"},
+            ),
+        ),
+    )
+
+    def _record_event(event: str, *, model: str | None = None, **_kwargs) -> None:
+        if event == "error":
+            stats.record_error(model)
+        elif event == "success":
+            stats.record_success(model)
+
+    request_runtime.events.side_effect = _record_event
+    output = ModelOutput(candidates=[Candidate(text="recovered_ok", finish_reason=1)])
+    _set_outcomes(
+        request_runtime.client,
+        [
+            RequestError(503, "Service temporarily overloaded"),
+            output,
+        ],
+    )
+
+    res = await _invoke(request_runtime, stream=False)
+    assert isinstance(res, GeminiGenerateContentResponse)
+    assert stats.get_model_daily("models/synthetic-model").errors == 1
+    assert stats.get_model_daily("models/synthetic-model").requests == 2

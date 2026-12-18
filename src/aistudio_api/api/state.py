@@ -168,7 +168,7 @@ class RuntimeState:
             stats.total_tokens += tt if tt else (pt + ct)
 
         if result in ("rate_limited", "errors"):
-            self.save_stats()
+            self._schedule_debounced_save(0.5)
         else:
             self._schedule_debounced_save()
 

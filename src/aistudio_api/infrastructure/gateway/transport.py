@@ -454,6 +454,48 @@ class HTTPStreamTransport:
             )
         return self._client
 
+    def _build_ipc_send_params(
+        self,
+        *,
+        url: str,
+        headers: dict[str, str],
+        body: str,
+        auth_user: str,
+        tier: str | None,
+        request_cookies: dict[str, str],
+        stream: bool,
+    ) -> dict[str, object]:
+        min_cookies = filter_minimal_cookies(request_cookies)
+        cookie_header = "; ".join(f"{k}={v}" for k, v in min_cookies.items() if v)
+        effective_tier = tier if tier is not None else _get_active_account_tier()
+        g1_tier = get_tier_header_value(effective_tier) or ""
+        embedded_proof = _extract_proof_from_body(url, body)
+        caller_headers: dict[str, str] = {}
+        for k, v in headers.items():
+            if k.lower() in _DROPPED_HEADER_NAMES or k.lower() == "cookie":
+                continue
+            merge_header_case_insensitive(caller_headers, str(k), str(v))
+        merge_header_case_insensitive(
+            caller_headers, "X-Goog-AuthUser", str(auth_user or "0")
+        )
+        if g1_tier:
+            merge_header_case_insensitive(caller_headers, "X-AIStudio-G1-Tier", g1_tier)
+        ipc_params: dict[str, object] = {
+            "cookies": cookie_header,
+            "authUser": int(auth_user) if str(auth_user).isdigit() else 0,
+            "g1Tier": g1_tier,
+            "url": url,
+            "headers": caller_headers,
+            "body": body,
+            "proofField": 0,
+            "proof": embedded_proof,
+            "stream": stream,
+            "timeoutMs": int(self.timeout * 1000),
+        }
+        if self.proxy_url:
+            ipc_params["proxy"] = self.proxy_url
+        return ipc_params
+
     async def send_request(
         self,
         *,
@@ -479,37 +521,15 @@ class HTTPStreamTransport:
         )
         ipc_proc = self._resolve_ipc_process(url, request_cookies)
         if ipc_proc is not None:
-            min_cookies = filter_minimal_cookies(request_cookies)
-            cookie_header = "; ".join(f"{k}={v}" for k, v in min_cookies.items() if v)
-            effective_tier = tier if tier is not None else _get_active_account_tier()
-            g1_tier = get_tier_header_value(effective_tier) or ""
-            embedded_proof = _extract_proof_from_body(url, body)
-            caller_headers: dict[str, str] = {}
-            for k, v in headers.items():
-                if k.lower() in _DROPPED_HEADER_NAMES or k.lower() == "cookie":
-                    continue
-                merge_header_case_insensitive(caller_headers, str(k), str(v))
-            merge_header_case_insensitive(
-                caller_headers, "X-Goog-AuthUser", str(auth_user or "0")
+            ipc_params = self._build_ipc_send_params(
+                url=url,
+                headers=headers,
+                body=body,
+                auth_user=auth_user,
+                tier=tier,
+                request_cookies=request_cookies,
+                stream=False,
             )
-            if g1_tier:
-                merge_header_case_insensitive(
-                    caller_headers, "X-AIStudio-G1-Tier", g1_tier
-                )
-            ipc_params: dict[str, object] = {
-                "cookies": cookie_header,
-                "authUser": int(auth_user) if str(auth_user).isdigit() else 0,
-                "g1Tier": g1_tier,
-                "url": url,
-                "headers": caller_headers,
-                "body": body,
-                "proofField": 0,
-                "proof": embedded_proof,
-                "stream": False,
-                "timeoutMs": int(self.timeout * 1000),
-            }
-            if self.proxy_url:
-                ipc_params["proxy"] = self.proxy_url
             data = await ipc_proc.request(
                 "rpc.send", ipc_params, timeout=self.timeout + 5.0
             )
@@ -613,37 +633,15 @@ class HTTPStreamTransport:
         )
         ipc_proc = self._resolve_ipc_process(url, request_cookies)
         if ipc_proc is not None:
-            min_cookies = filter_minimal_cookies(request_cookies)
-            cookie_header = "; ".join(f"{k}={v}" for k, v in min_cookies.items() if v)
-            effective_tier = tier if tier is not None else _get_active_account_tier()
-            g1_tier = get_tier_header_value(effective_tier) or ""
-            embedded_proof = _extract_proof_from_body(url, body)
-            caller_headers: dict[str, str] = {}
-            for k, v in headers.items():
-                if k.lower() in _DROPPED_HEADER_NAMES or k.lower() == "cookie":
-                    continue
-                merge_header_case_insensitive(caller_headers, str(k), str(v))
-            merge_header_case_insensitive(
-                caller_headers, "X-Goog-AuthUser", str(auth_user or "0")
+            ipc_params = self._build_ipc_send_params(
+                url=url,
+                headers=headers,
+                body=body,
+                auth_user=auth_user,
+                tier=tier,
+                request_cookies=request_cookies,
+                stream=True,
             )
-            if g1_tier:
-                merge_header_case_insensitive(
-                    caller_headers, "X-AIStudio-G1-Tier", g1_tier
-                )
-            ipc_params = {
-                "cookies": cookie_header,
-                "authUser": int(auth_user) if str(auth_user).isdigit() else 0,
-                "g1Tier": g1_tier,
-                "url": url,
-                "headers": caller_headers,
-                "body": body,
-                "proofField": 0,
-                "proof": embedded_proof,
-                "stream": True,
-                "timeoutMs": int(self.timeout * 1000),
-            }
-            if self.proxy_url:
-                ipc_params["proxy"] = self.proxy_url
             try:
                 async for ev in ipc_proc.stream_request(
                     "rpc.send", ipc_params, timeout=self.timeout + 5.0
@@ -660,9 +658,12 @@ class HTTPStreamTransport:
                             )
                         yield ("status", int(str(ev.get("status") or 200)))
                     elif ev_type == "chunk":
-                        b64_chunk = str(ev.get("data") or "")
-                        if b64_chunk:
-                            yield ("chunk", base64.b64decode(b64_chunk))
+                        raw_chunk = ev.get("data")
+                        if isinstance(raw_chunk, str) and raw_chunk:
+                            if ev.get("encoding") == "utf8":
+                                yield ("chunk", raw_chunk.encode("utf-8"))
+                            else:
+                                yield ("chunk", base64.b64decode(raw_chunk))
                     elif ev_type == "error" or not ev.get("ok", True):
                         err_msg = str(ev.get("error") or "IPC stream failed")
                         yield ("error", err_msg)

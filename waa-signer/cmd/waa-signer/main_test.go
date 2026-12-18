@@ -691,9 +691,18 @@ func TestServeIPCHealthMintLargePayloadAndEOFShutdown(t *testing.T) {
 	if chunkResp.ID != 11 || chunkResp.Event != "chunk" || !chunkResp.OK {
 		t.Fatalf("unexpected stream chunk event: %+v", chunkResp)
 	}
-	decodedChunk, err := base64.StdEncoding.DecodeString(chunkResp.Data)
-	if err != nil || string(decodedChunk) != "offline-stream" {
-		t.Fatalf("unexpected stream chunk %q (err=%v)", string(decodedChunk), err)
+	var chunkText string
+	if chunkResp.Encoding == "utf8" {
+		chunkText = chunkResp.Data
+	} else {
+		decodedChunk, err := base64.StdEncoding.DecodeString(chunkResp.Data)
+		if err != nil {
+			t.Fatalf("unexpected stream chunk decode err=%v", err)
+		}
+		chunkText = string(decodedChunk)
+	}
+	if chunkText != "offline-stream" {
+		t.Fatalf("unexpected stream chunk %q", chunkText)
 	}
 	doneResp := readResp()
 	if doneResp.ID != 11 || doneResp.Event != "done" || !doneResp.OK {

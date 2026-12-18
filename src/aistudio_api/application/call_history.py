@@ -129,6 +129,8 @@ class CallHistoryStore:
         self._dirty_count = 0
         self._last_saved = 0.0
         self._save_task: asyncio.Task[None] | None = None
+        self._pending_append: list[CallRecord] = []
+        self._persisted_lines = 0
         self.load()
 
     def _ensure_loaded(self) -> None:
@@ -144,15 +146,16 @@ class CallHistoryStore:
         path = resolve_call_history_file()
         with self._lock:
             self._records.clear()
+            self._pending_append.clear()
+            self._persisted_lines = 0
             self._loaded_path = path
             if not path.is_file():
                 return
             try:
                 lines = path.read_text(encoding="utf-8").splitlines()
-                for line in lines[-self._maxlen :]:
-                    text = line.strip()
-                    if not text:
-                        continue
+                non_empty = [line.strip() for line in lines if line.strip()]
+                self._persisted_lines = len(non_empty)
+                for text in non_empty[-self._maxlen :]:
                     with contextlib.suppress(Exception):
                         raw = json.loads(text)
                         if isinstance(raw, dict):
@@ -165,15 +168,42 @@ class CallHistoryStore:
             return
         path = resolve_call_history_file()
         with self._lock:
-            snapshot = [
-                json.dumps(rec.to_dict(), ensure_ascii=False) for rec in self._records
-            ]
-            self._dirty_count = 0
-            self._last_saved = time.time()
-            self._loaded_path = path
+            can_append = (
+                self._loaded_path == path
+                and self._pending_append
+                and self._persisted_lines > 0
+                and self._persisted_lines + len(self._pending_append)
+                <= self._maxlen * 2
+                and path.is_file()
+            )
+            if can_append:
+                append_lines = [
+                    json.dumps(rec.to_dict(), ensure_ascii=False)
+                    for rec in self._pending_append
+                ]
+                self._pending_append.clear()
+                self._dirty_count = 0
+                self._last_saved = time.time()
+                self._persisted_lines += len(append_lines)
+                snapshot: list[str] | None = None
+            else:
+                snapshot = [
+                    json.dumps(rec.to_dict(), ensure_ascii=False)
+                    for rec in self._records
+                ]
+                append_lines = None
+                self._pending_append.clear()
+                self._dirty_count = 0
+                self._last_saved = time.time()
+                self._loaded_path = path
+                self._persisted_lines = len(snapshot)
         try:
-            body = "\n".join(snapshot) + ("\n" if snapshot else "")
-            atomic_write_text(path, body)
+            if append_lines is not None:
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.write("\n".join(append_lines) + "\n")
+            elif snapshot is not None:
+                body = "\n".join(snapshot) + ("\n" if snapshot else "")
+                atomic_write_text(path, body)
         except Exception as exc:
             logger.warning("持久化调用记录到 %s 失败: %s", path, exc)
 
@@ -274,6 +304,7 @@ class CallHistoryStore:
         )
         with self._lock:
             self._records.append(rec)
+            self._pending_append.append(rec)
             self._dirty_count += 1
         self._schedule_save(immediate=status in ("rate_limited", "error"))
         return rec
@@ -368,6 +399,8 @@ class CallHistoryStore:
         with self._lock:
             count = len(self._records)
             self._records.clear()
+            self._pending_append.clear()
+            self._persisted_lines = 0
             self._dirty_count = 0
         if persist and settings.persist_stats:
             path = resolve_call_history_file()

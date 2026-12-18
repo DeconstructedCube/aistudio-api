@@ -207,17 +207,25 @@ def discover_proxy_url() -> str | None:
     if win_proxy:
         return win_proxy
 
-    # 尝试自动探测本地代理（Clash / Clash Verge / v2rayN / sing-box 等常用端口）
+    # 尝试并发探测本地代理（Clash / Clash Verge / v2rayN / sing-box 等常用端口）
     import socket
+    from concurrent.futures import ThreadPoolExecutor
 
-    for port in (7890, 7897, 10808, 10809, 2080):
+    ports = (7890, 7897, 10808, 10809, 2080)
+
+    def _probe_port(port: int) -> bool:
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.settimeout(0.05)
-                if s.connect_ex(("127.0.0.1", port)) == 0:
-                    return f"http://127.0.0.1:{port}"
+                return s.connect_ex(("127.0.0.1", port)) == 0
         except Exception:
-            pass
+            return False
+
+    with ThreadPoolExecutor(max_workers=len(ports)) as pool:
+        results = list(pool.map(_probe_port, ports))
+    for port, is_open in zip(ports, results, strict=True):
+        if is_open:
+            return f"http://127.0.0.1:{port}"
     return None
 
 
