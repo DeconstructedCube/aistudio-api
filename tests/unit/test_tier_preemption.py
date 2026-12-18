@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -236,6 +237,65 @@ async def test_detect_account_tier_preserves_paid_tier_on_probe_failure(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_probe_google_accounts_distinguishes_free_from_pro_trial(monkeypatch):
+    """[null, 1, 0] must be classified as Free (never Pro), and ListModels must not fabricate Ultra on probe failure."""
+    import httpx
+
+    from aistudio_api.infrastructure.account.cookie_parser import (
+        probe_google_accounts_infinite,
+    )
+
+    lm_payload = json.dumps(
+        [
+            [
+                ["models/gemini-4-carbon"]
+                + [None] * 76
+                + [2, None, None, None, None, [1, 4]],
+                ["models/gemini-4-neon"]
+                + [None] * 76
+                + [2, None, None, None, None, [1, 3]],
+            ]
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        u_idx = request.headers.get("x-goog-authuser", "0")
+        if "ogs.google.com" in url:
+            return httpx.Response(200, text='{"oPEP7c":"u0@example.test"}')
+        if "ListModels" in url:
+            if u_idx in ("0", "1", "2"):
+                return httpx.Response(200, text=lm_payload)
+            return httpx.Response(401, text="Unauthorized")
+        if "GetAiStudioBenefitTier" in url:
+            if u_idx == "0":
+                return httpx.Response(200, text="[1,null,0]")  # Pro Trial
+            if u_idx == "1":
+                return httpx.Response(200, text="[null,1,0]")  # Free
+            return httpx.Response(503, text="Transient error")
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(real_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs.pop("proxy", None)
+            kwargs.pop("http2", None)
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+    probed = await probe_google_accounts_infinite("SID=s1; SAPISID=sap1")
+    assert len(probed) == 3
+    assert probed[0]["tier"] == "Pro"
+    assert probed[0]["tier_probed"] is True
+    assert probed[1]["tier"] == "Free"
+    assert probed[1]["tier_probed"] is True
+    assert probed[2]["tier"] is None
+    assert probed[2]["tier_probed"] is False
+
+
+@pytest.mark.asyncio
 async def test_paid_model_retry_preempts_back_when_concurrent_free_model_switched_active_account(
     tmp_path,
 ):
@@ -277,7 +337,7 @@ async def test_paid_model_retry_preempts_back_when_concurrent_free_model_switche
         patch.object(runtime_state, "client", mock_client),
     ):
         pinned_ctx = await ensure_active_account(
-            attempt=1, model="models/gemini-4-argon"
+            attempt=1, model="models/gemini-4-neon"
         )
         assert pinned_ctx is not None
         assert pinned_ctx.tier == "Pro"
@@ -325,7 +385,7 @@ async def test_session_signer_headers_isolated_per_account_context():
     session._signer.generate_snapshot = AsyncMock(side_effect=fake_sign)
     contents = [AistudioContent(role="user", parts=[AistudioPart(text="hi")])]
 
-    await session.generate_snapshot(contents, ctx=ctx_a, model="models/gemini-4-argon")
+    await session.generate_snapshot(contents, ctx=ctx_a, model="models/gemini-4-neon")
     await session.generate_snapshot(
         contents, ctx=ctx_b, model="models/gemini-3.8-flash"
     )

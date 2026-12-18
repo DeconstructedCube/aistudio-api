@@ -25,31 +25,40 @@ logger = get_logger("background")
 
 async def auto_refresh_tiers(
     account_store: AccountStore,
-    client: AIStudioClient,
-) -> None:
-    """Startup task: probe missing emails and stale benefit tiers (3-day TTL)."""
+    client: AIStudioClient | None,
+    *,
+    force: bool = False,
+) -> dict[str, int]:
+    """Probe missing emails and stale (or all, when force=True) benefit tiers."""
+    from aistudio_api.infrastructure.account.account_store import (
+        CURRENT_TIER_PROBE_VERSION,
+    )
+
     now_ts = time.time()
     accounts_to_check = [
         a
         for a in account_store.list_accounts()
-        if not a.email
+        if force
+        or not a.email
         or (a.tier_checked_at is None)
+        or (a.tier_probe_version < CURRENT_TIER_PROBE_VERSION)
         or (now_ts - (a.tier_checked_at or 0) > 86400 * 3)
     ]
     if not accounts_to_check:
-        return
+        return {"checked": 0, "updated": 0, "upgraded": 0}
 
     logger.info("校验账号邮箱与订阅等级: 待检测=%d", len(accounts_to_check))
     upgraded_count = 0
+    updated_count = 0
     checked_count = 0
     sem = asyncio.Semaphore(4)
 
     async with httpx.AsyncClient(
-        timeout=8.0, proxy=settings.proxy_url, follow_redirects=True
+        timeout=8.0, proxy=settings.proxy_url, follow_redirects=True, http2=True
     ) as probe_client:
 
         async def _check_one(a) -> None:
-            nonlocal checked_count, upgraded_count
+            nonlocal checked_count, updated_count, upgraded_count
             apath = account_store.get_auth_path(a.id)
             if not apath:
                 return
@@ -94,11 +103,14 @@ async def auto_refresh_tiers(
                     if (
                         active_now is not None
                         and active_now.id == a.id
+                        and client is not None
                         and client.session is not None
-                        and client.session.active_context is not None
                     ):
-                        client.session.active_context.tier = resolved_tier
+                        client.session._tier = resolved_tier
+                        if client.session.active_context is not None:
+                            client.session.active_context.tier = resolved_tier
                     if resolved_tier != old_tier:
+                        updated_count += 1
                         if old_tier == "Free" and resolved_tier != "Free":
                             upgraded_count += 1
                         model_discovery.invalidate_cache()
@@ -115,10 +127,16 @@ async def auto_refresh_tiers(
         await asyncio.gather(*(_check_one(a) for a in accounts_to_check))
 
     logger.info(
-        "账号校验完成: 已检测=%d, 付费升级=%d",
+        "账号校验完成: 已检测=%d, 等级变更=%d, 付费升级=%d",
         checked_count,
+        updated_count,
         upgraded_count,
     )
+    return {
+        "checked": checked_count,
+        "updated": updated_count,
+        "upgraded": upgraded_count,
+    }
 
 
 async def cookie_rotation_loop(

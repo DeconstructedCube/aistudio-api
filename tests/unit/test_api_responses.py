@@ -372,7 +372,7 @@ async def test_gemini4_missing_terminal_finish_reason_raises_transport_error(
         contents=[GeminiContent(role="user", parts=[GeminiPart(text="hi")])]
     )
     with pytest.raises(gemini.HTTPException) as exc_info:
-        await gemini._do_generate_content("gemini-4-argon", req, ready_stream_client)
+        await gemini._do_generate_content("gemini-4-neon", req, ready_stream_client)
     assert exc_info.value.status_code == 502
 
     # 2. StreamingGateway Gemini 4 with finish_reason=22 (CONTINUING) -> TransportError
@@ -476,7 +476,7 @@ async def test_streaming_thought_signature_carrier_affinity_preserved(
         contents=[GeminiContent(role="user", parts=[GeminiPart(text="hi")])]
     )
     resp = gemini._build_gemini_streaming_response(
-        client=ready_stream_client, req=req, model_path="gemini-4-argon"
+        client=ready_stream_client, req=req, model_path="gemini-4-neon"
     )
     parts = []
     async for raw in resp.body_iterator:

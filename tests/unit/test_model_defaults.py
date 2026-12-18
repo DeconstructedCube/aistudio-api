@@ -269,9 +269,9 @@ tier_quotas:
       daily_token_limit: 5000000
     default_limit: 20
   Pro:
-    argon_models:
+    neon_models:
       match:
-        contains: [argon]
+        contains: [neon]
       daily_limit: 50
       daily_token_limit: 15000000
     pro_models:
@@ -300,9 +300,9 @@ tier_quotas:
     assert f_free.daily_limit == 50
     assert f_free.daily_token_limit == 5_000_000
 
-    a_pro = resolve_tier_quota_limits("Pro", "gemini-4-argon", config_path=config_path)
-    assert a_pro.daily_limit == 50
-    assert a_pro.daily_token_limit == 15_000_000
+    n_pro = resolve_tier_quota_limits("Pro", "gemini-4-neon", config_path=config_path)
+    assert n_pro.daily_limit == 50
+    assert n_pro.daily_token_limit == 15_000_000
 
     p_pro = resolve_tier_quota_limits(
         "Pro", "gemini-3.1-pro-preview", config_path=config_path
@@ -388,15 +388,12 @@ def test_repo_config_matches_playground_quotas_and_paid_tiers(monkeypatch):
     svc = ModelDiscoveryService()
     assert svc.is_paid_model("gemini-4-hydrogen") is False
     assert svc.is_model_allowed_for_tier("gemini-4-hydrogen", "Free") is True
-    assert svc.is_paid_model("gemini-4-argon") is True
-    assert svc.is_model_allowed_for_tier("gemini-4-argon", "Free") is False
-    assert svc.is_model_allowed_for_tier("gemini-4-argon", "Pro") is True
     assert svc.is_paid_model("gemini-4-neon") is True
     assert svc.is_model_allowed_for_tier("gemini-4-neon", "Free") is False
     assert svc.is_model_allowed_for_tier("gemini-4-neon", "Pro") is True
-    assert resolve_tier_quota_limits(
-        "Pro", "gemini-4-neon", config_path=repo_config
-    ) == resolve_tier_quota_limits("Pro", "gemini-4-argon", config_path=repo_config)
+    n_repo = resolve_tier_quota_limits("Pro", "gemini-4-neon", config_path=repo_config)
+    assert n_repo.daily_limit == 50
+    assert n_repo.daily_token_limit == 15_000_000
     assert svc.is_paid_model("gemini-4-carbon") is True
     assert svc.is_model_allowed_for_tier("gemini-4-carbon", "Pro") is False
     assert svc.is_model_allowed_for_tier("gemini-4-carbon", "Ultra") is True

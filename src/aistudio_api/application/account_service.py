@@ -91,9 +91,11 @@ class AccountService:
         """更新账号的登录邮箱。"""
         return self._store.update_account_email(account_id, email)
 
-    def update_account_tier(self, account_id: str, tier: str) -> bool:
+    def update_account_tier(
+        self, account_id: str, tier: str, checked_at: float | None = None
+    ) -> bool:
         """更新账号的订阅权益等级 (Free / Pro / Ultra / Plus)。"""
-        return self._store.update_account_tier(account_id, tier)
+        return self._store.update_account_tier(account_id, tier, checked_at=checked_at)
 
     def update_account_cookies(
         self,
@@ -279,7 +281,8 @@ class AccountService:
         account_id: str | None = None,
         auth_user: str = "0",
         cookie_id: str | None = None,
-        tier: str = "Free",
+        tier: str | None = None,
+        tier_checked_at: float | None = None,
         enabled: bool = True,
         group: str = "default",
         notes: str = "",
@@ -293,6 +296,7 @@ class AccountService:
             auth_user=auth_user,
             cookie_id=cookie_id,
             tier=tier,
+            tier_checked_at=tier_checked_at,
             enabled=enabled,
             group=group,
             notes=notes,
@@ -307,9 +311,14 @@ class AccountService:
     ) -> list[AccountMeta]:
         """批量导入探活到的账号列表。"""
         imported: list[AccountMeta] = []
+        now_ts = time.time()
         for p in probed_list:
             u_idx = str(p.get("auth_user") or "0")
-            tier = str(p.get("tier") or "Free")
+            raw_tier = p.get("tier")
+            tier = str(raw_tier) if raw_tier is not None else None
+            checked_at = (
+                now_ts if (p.get("tier_probed") or raw_tier is not None) else None
+            )
             email_val = str(p["email"]) if p.get("email") else None
             acc_name = (
                 f"{prefix} (u/{u_idx})"
@@ -323,6 +332,7 @@ class AccountService:
                 auth_user=u_idx,
                 cookie_id=cookie_id,
                 tier=tier,
+                tier_checked_at=checked_at,
             )
             imported.append(account)
 

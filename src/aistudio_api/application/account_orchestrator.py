@@ -502,7 +502,8 @@ async def ensure_active_account(
         and rotator is not None
         and rotator.is_account_available(current.id, model=model)
     ):
-        # 首次尝试按配置策略（sticky / round_robin / 配额阈值）评估是否需要轮转账号
+        # 首次尝试按配置策略（sticky / round_robin / 配额阈值）评估是否需要轮转账号；
+        # 若为 sticky 且当前活跃健康账号未达软阈值，可直接免锁短路复用。
         if attempt == 0:
             preferred = await rotator.get_next_account(
                 model=model,
@@ -519,6 +520,14 @@ async def ensure_active_account(
 
         if _is_session_bound_to_account(current.id):
             rotator.record_dispatched(current.id)
+            client_obj = runtime_state.client
+            bound_ctx = (
+                client_obj.session.active_context
+                if client_obj is not None and client_obj.session is not None
+                else None
+            )
+            if isinstance(bound_ctx, SessionContext):
+                return bound_ctx
             return await _resolve_active_session_context()
         async with _get_switch_lock():
             # 等锁期间目标可能变化，只为最新且可用的注册表目标同步凭据。

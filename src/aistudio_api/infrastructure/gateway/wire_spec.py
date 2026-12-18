@@ -70,7 +70,7 @@ class GenerationConfigIndex(IntEnum):
     SEED = 18
     VIDEO_CONFIG = 24
     OUTPUT_RESOLUTION = 26
-    ARGON_CAPABILITY_FLAG = 45
+    LONG_OUTPUT_CAPABILITY_FLAG = 45
 
 
 class SchemaIndex(IntEnum):

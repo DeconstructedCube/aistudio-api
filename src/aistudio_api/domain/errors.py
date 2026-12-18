@@ -172,9 +172,11 @@ def _extract_grpc_details(raw_response: str) -> tuple[float | None, dict[str, st
     if not raw_response:
         return retry_secs, metadata
 
-    text = raw_response.strip()
-    if text.startswith("[,"):
-        text = "[null," + text[2:]
+    from aistudio_api.infrastructure.account.cookie_parser import (
+        normalize_sparse_jspb,
+    )
+
+    text = normalize_sparse_jspb(raw_response)
     try:
         data = json.loads(text)
     except Exception:
@@ -443,11 +445,12 @@ def parse_upstream_grpc_error(raw_response: str) -> tuple[int | None, str]:
     """Parse Google JSPB/JSON error structures into (grpc_code, message)."""
     if not raw_response:
         return None, ""
-    text = raw_response.strip()
+    from aistudio_api.infrastructure.account.cookie_parser import (
+        normalize_sparse_jspb,
+    )
 
-    normalized = text
-    if normalized.startswith("[,"):
-        normalized = "[null," + normalized[2:]
+    text = raw_response.strip()
+    normalized = normalize_sparse_jspb(text)
 
     try:
         data = json.loads(normalized)

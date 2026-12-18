@@ -32,7 +32,6 @@ paid_model_rules:
     - Ultra_20X
   pro_required:
     contains:
-    - argon
     - neon
     - image
     - imagen
@@ -94,6 +93,11 @@ tier_quotas:
         - flash
       daily_limit: 50
       daily_token_limit: 5000000
+    decision_models:
+      match:
+        contains:
+        - decision
+      daily_limit: 200
     pro_models:
       match:
         contains:
@@ -113,6 +117,11 @@ tier_quotas:
         - flash
       daily_limit: 100
       daily_token_limit: 10000000
+    decision_models:
+      match:
+        contains:
+        - decision
+      daily_limit: 300
     pro_models:
       match:
         contains:
@@ -126,10 +135,9 @@ tier_quotas:
         - hydrogen
       daily_limit: 100
       daily_token_limit: 25000000
-    argon_models:
+    neon_models:
       match:
         contains:
-        - argon
         - neon
       daily_limit: 50
       daily_token_limit: 15000000
@@ -145,6 +153,11 @@ tier_quotas:
         - flash
       daily_limit: 150
       daily_token_limit: 25000000
+    decision_models:
+      match:
+        contains:
+        - decision
+      daily_limit: 500
     pro_models:
       match:
         contains:
@@ -158,10 +171,9 @@ tier_quotas:
         contains:
         - hydrogen
       daily_limit: 200
-    argon_models:
+    neon_models:
       match:
         contains:
-        - argon
         - neon
       daily_limit: 200
     carbon_models:
@@ -185,6 +197,11 @@ tier_quotas:
         contains:
         - flash
       daily_limit: 200
+    decision_models:
+      match:
+        contains:
+        - decision
+      daily_limit: 1000
     pro_models:
       match:
         contains:
@@ -197,10 +214,9 @@ tier_quotas:
         contains:
         - hydrogen
       daily_limit: 200
-    argon_models:
+    neon_models:
       match:
         contains:
-        - argon
         - neon
       daily_limit: 200
     carbon_models:
@@ -224,6 +240,11 @@ tier_quotas:
         contains:
         - flash
       daily_limit: 200
+    decision_models:
+      match:
+        contains:
+        - decision
+      daily_limit: 1000
     pro_models:
       match:
         contains:

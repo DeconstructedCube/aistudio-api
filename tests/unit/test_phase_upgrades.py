@@ -250,19 +250,19 @@ async def test_streaming_gemini4_output_continuation_merges_rounds() -> None:
 
     gw = StreamingGateway(session=FakeSession())  # type: ignore[arg-type]
     initial_body = json.dumps(
-        ["models/gemini-4-argon", [], None, [None, None, None, 32768], "!proof"]
+        ["models/gemini-4-neon", [], None, [None, None, None, 32768], "!proof"]
     )
     prep = PreparedRequest(
         url="https://example.test",
         headers={},
         body=initial_body,
-        model="models/gemini-4-argon",
+        model="models/gemini-4-neon",
         snapshot="!proof",
         max_tokens=65536,
     )
     bodies: list[str] = []
     usage = None
-    async for ev, val in gw.stream_chat(request=prep, model="models/gemini-4-argon"):
+    async for ev, val in gw.stream_chat(request=prep, model="models/gemini-4-neon"):
         if ev == "body" and isinstance(val, str):
             bodies.append(val)
         elif ev == "usage":
@@ -516,3 +516,7 @@ def test_parse_gemini_api_error_details_jspb_and_dimension_classification() -> N
     assert sparse_info.is_daily is True
     assert sparse_info.retry_after_seconds is not None
     assert 1190.0 <= sparse_info.retry_after_seconds <= 1205.0
+
+    # 验证标准带 XSSI 与稀疏逗号空洞的错误文本 [,[8,"...",[["...GeminiApiErrorDetails",[,...]]]]]
+    hole_exc = classify_error(429, ')]}\'\n[,[8,"Quota exceeded",,,]]')
+    assert isinstance(hole_exc, UsageLimitExceeded)

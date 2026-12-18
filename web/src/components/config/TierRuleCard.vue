@@ -150,7 +150,7 @@ const emit = defineEmits<{
       <ConfigTagList
         :model-value="rule.match?.exact || []"
         label="精确匹配 (exact)"
-        placeholder="如 gemini-4-argon"
+        placeholder="如 gemini-4-neon"
         @update:model-value="emit('update:match', 'exact', $event as string[])"
       />
     </div>

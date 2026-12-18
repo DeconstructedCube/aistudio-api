@@ -33,7 +33,7 @@ from .wire_types import (
 )
 
 _LONG_OUTPUT_CAPABILITY_MODEL_RE = re.compile(
-    r"^(?:models/)?gemini-4(?:-(?:argon|carbon|hydrogen|neon))?(?:-google)?$",
+    r"^(?:models/)?gemini-4(?:-(?:carbon|hydrogen|neon))?(?:-google)?$",
     re.IGNORECASE,
 )
 
@@ -58,9 +58,7 @@ def _supports_long_output_capability(model: str | None) -> bool:
         pass
     if _LONG_OUTPUT_CAPABILITY_MODEL_RE.match(clean):
         return True
-    return any(
-        token in clean for token in ("argon", "carbon", "hydrogen", "neon", "gemini-4")
-    )
+    return any(token in clean for token in ("carbon", "hydrogen", "neon", "gemini-4"))
 
 
 TOOLS_TEMPLATES: dict[str, list[object]] = {
@@ -254,7 +252,7 @@ class AistudioWireCodec:
             body[self.GENERATION_CONFIG_INDEX], list
         ):
             gc_vals = body[self.GENERATION_CONFIG_INDEX]
-            idx_45 = GenerationConfigIndex.ARGON_CAPABILITY_FLAG
+            idx_45 = GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG
             if len(gc_vals) > idx_45 and gc_vals[idx_45] is not None:
                 gc_vals = list(gc_vals)
                 gc_vals[idx_45] = None
@@ -367,11 +365,11 @@ class AistudioWireCodec:
                 continue
             setattr(gc, attr, value)
         if _supports_long_output_capability(model):
-            gc._set_slot(GenerationConfigIndex.ARGON_CAPABILITY_FLAG, 1)
+            gc._set_slot(GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG, 1)
             if max_tokens is not None and max_tokens > 32768:
                 gc.max_tokens = 32768
         else:
-            gc._set_slot(GenerationConfigIndex.ARGON_CAPABILITY_FLAG, None)
+            gc._set_slot(GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG, None)
         effective_tools: list[list] | None = tools if tools else None
         include_server_side = False
         if tool_config is not None:

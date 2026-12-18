@@ -602,8 +602,42 @@ async def test_pro_account_bundle_and_cookie_import_preserves_pro_tier(
     assert normalize_benefit_tier("TIER2") == "Ultra"
     assert normalize_benefit_tier("Google AI Pro") == "Pro"
     assert parse_benefit_tier_response("[[1]]") == "Pro"
-    assert parse_benefit_tier_response("[null, 1]") == "Pro"
+    assert parse_benefit_tier_response("[null, 1]") == "Free"
+    assert parse_benefit_tier_response("[null,1,0]") == "Free"
+    assert parse_benefit_tier_response("[1,null,0]") == "Pro"
     assert parse_benefit_tier_response('["TIER1"]') == "Pro"
+
+    # Re-importing an existing misclassified Pro account with newly probed Free must correct it to Free
+    reimport_store = AccountStore(accounts_dir=tmp_path / "accounts_reimport_tier")
+    old_acc = reimport_store.save_account(
+        name="Mixed Tier",
+        email="free_real@gmail.com",
+        storage_state={"cookies": [{"name": "SID", "value": "old_s"}]},
+        auth_user="0",
+        tier="Pro",
+    )
+    assert old_acc.tier == "Pro"
+    updated_acc = reimport_store.save_account(
+        name="Mixed Tier",
+        email="free_real@gmail.com",
+        storage_state={"cookies": [{"name": "SID", "value": "new_s"}]},
+        auth_user="0",
+        tier="Free",
+        tier_checked_at=123456.0,
+    )
+    assert updated_acc.id == old_acc.id
+    assert updated_acc.tier == "Free"
+    assert updated_acc.tier_checked_at == 123456.0
+    assert updated_acc.tier_probe_version == 2
+    # Omitting tier (tier=None) still preserves existing tier
+    preserved_acc = reimport_store.save_account(
+        name="Mixed Tier",
+        email="free_real@gmail.com",
+        storage_state={"cookies": [{"name": "SID", "value": "new_s2"}]},
+        auth_user="0",
+        tier=None,
+    )
+    assert preserved_acc.tier == "Free"
 
     # 2. Netscape #HttpOnly_ prefix and domain priority
     netscape_httponly = (
@@ -647,6 +681,100 @@ async def test_pro_account_bundle_and_cookie_import_preserves_pro_tier(
     )
     assert updated.tier == "Ultra"
 
-    # 5. Fallback models include gemini-4-hydrogen
+    # 5. Fallback models include gemini-4-hydrogen & gemini-decision-2, and omit retired gemini-4-argon
     fallback = await model_discovery.get_models(force_refresh=True)
-    assert any(m.get("id") == "gemini-4-hydrogen" for m in fallback)
+    fallback_ids = {m.get("id") for m in fallback}
+    assert "gemini-4-hydrogen" in fallback_ids
+    assert "gemini-decision-2" in fallback_ids
+    assert "gemini-4-argon" not in fallback_ids
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_account_tiers_endpoint_reclassifies_stale_free_account(
+    tmp_path, monkeypatch
+):
+    """POST /api/accounts/refresh-tiers must re-probe all accounts and fix misclassified Pro -> Free."""
+    import httpx
+
+    from aistudio_api.api.app import app
+    from aistudio_api.api.state import runtime_state
+    from aistudio_api.application.account_service import AccountService
+    from aistudio_api.config import settings
+    from aistudio_api.infrastructure.account.account_store import AccountStore
+
+    store = AccountStore(accounts_dir=tmp_path / "accounts_refresh_all")
+    svc = AccountService(store)
+    acc_pro = svc.save_account_from_cookies(
+        name="Real Pro",
+        email="pro@example.test",
+        storage_state={"cookies": [{"name": "SID", "value": "s_pro"}]},
+        auth_user="0",
+        tier="Pro",
+    )
+    acc_free = svc.save_account_from_cookies(
+        name="Wrongly Pro",
+        email="free@example.test",
+        storage_state={"cookies": [{"name": "SID", "value": "s_free"}]},
+        auth_user="0",
+        tier="Pro",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cookie = request.headers.get("cookie", "")
+        if "s_pro" in cookie:
+            return httpx.Response(200, text="[1,null,0]")
+        return httpx.Response(200, text="[null,1,0]")
+
+    real_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(real_async_client):
+        def __init__(self, *args, **kwargs):
+            if "transport" not in kwargs:
+                kwargs.pop("proxy", None)
+                kwargs.pop("http2", None)
+                kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+    # Even when tier_checked_at is fresh (just checked under v1 parser), startup auto_refresh_tiers
+    # must still re-probe accounts with tier_probe_version < 2 once after upgrade.
+    import time as _time
+
+    from aistudio_api.application.background_tasks import auto_refresh_tiers
+
+    acc_free.tier_checked_at = _time.time()
+    acc_free.tier_probe_version = 1
+    acc_pro.tier_checked_at = _time.time()
+    acc_pro.tier_probe_version = 2
+    startup_summary = await auto_refresh_tiers(store, None, force=False)
+    assert startup_summary == {"checked": 1, "updated": 1, "upgraded": 0}
+    assert store.get_account(acc_free.id).tier == "Free"  # type: ignore[union-attr]
+    assert store.get_account(acc_free.id).tier_probe_version == 2  # type: ignore[union-attr]
+
+    # Restore acc_free to Pro to verify manual POST /api/accounts/refresh-tiers force=True
+    store.update_account_tier(acc_free.id, "Pro")
+
+    monkeypatch.setattr(settings, "web_password", None)
+    from aistudio_api.api.dependencies import get_account_service
+
+    orig_svc = runtime_state.account_service
+    orig_client = runtime_state.client
+    runtime_state.account_service = svc
+    runtime_state.client = None
+    app.dependency_overrides[get_account_service] = lambda: svc
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as cli:
+            resp = await cli.post("/api/accounts/refresh-tiers")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["ok"] is True
+            assert data["checked"] == 2
+            assert data["updated"] == 1
+        assert store.get_account(acc_pro.id).tier == "Pro"  # type: ignore[union-attr]
+        assert store.get_account(acc_free.id).tier == "Free"  # type: ignore[union-attr]
+    finally:
+        app.dependency_overrides.pop(get_account_service, None)
+        runtime_state.account_service = orig_svc
+        runtime_state.client = orig_client

@@ -477,13 +477,6 @@ class HTTPStreamTransport:
             if expected_cookie_id is not None
             else get_cookie_id_from_meta(auth_file)
         )
-        clean_headers = await _ensure_authorization_header(
-            headers,
-            auth_user=auth_user,
-            tier=tier,
-            auth_file=auth_file,
-            cookies=request_cookies,
-        )
         ipc_proc = self._resolve_ipc_process(url, request_cookies)
         if ipc_proc is not None:
             min_cookies = filter_minimal_cookies(request_cookies)
@@ -491,12 +484,24 @@ class HTTPStreamTransport:
             effective_tier = tier if tier is not None else _get_active_account_tier()
             g1_tier = get_tier_header_value(effective_tier) or ""
             embedded_proof = _extract_proof_from_body(url, body)
+            caller_headers: dict[str, str] = {}
+            for k, v in headers.items():
+                if k.lower() in _DROPPED_HEADER_NAMES or k.lower() == "cookie":
+                    continue
+                merge_header_case_insensitive(caller_headers, str(k), str(v))
+            merge_header_case_insensitive(
+                caller_headers, "X-Goog-AuthUser", str(auth_user or "0")
+            )
+            if g1_tier:
+                merge_header_case_insensitive(
+                    caller_headers, "X-AIStudio-G1-Tier", g1_tier
+                )
             ipc_params: dict[str, object] = {
                 "cookies": cookie_header,
                 "authUser": int(auth_user) if str(auth_user).isdigit() else 0,
                 "g1Tier": g1_tier,
                 "url": url,
-                "headers": clean_headers,
+                "headers": caller_headers,
                 "body": body,
                 "proofField": 0,
                 "proof": embedded_proof,
@@ -524,6 +529,13 @@ class HTTPStreamTransport:
             raw_bytes = base64.b64decode(b64_body) if b64_body else b""
             return status_code, raw_bytes
 
+        clean_headers = await _ensure_authorization_header(
+            headers,
+            auth_user=auth_user,
+            tier=tier,
+            auth_file=auth_file,
+            cookies=request_cookies,
+        )
         logger.debug(
             "发送请求: url=%s, body_len=%d, u/%s",
             url,
@@ -599,13 +611,6 @@ class HTTPStreamTransport:
             if expected_cookie_id is not None
             else get_cookie_id_from_meta(auth_file)
         )
-        clean_headers = await _ensure_authorization_header(
-            headers,
-            auth_user=auth_user,
-            tier=tier,
-            auth_file=auth_file,
-            cookies=request_cookies,
-        )
         ipc_proc = self._resolve_ipc_process(url, request_cookies)
         if ipc_proc is not None:
             min_cookies = filter_minimal_cookies(request_cookies)
@@ -613,12 +618,24 @@ class HTTPStreamTransport:
             effective_tier = tier if tier is not None else _get_active_account_tier()
             g1_tier = get_tier_header_value(effective_tier) or ""
             embedded_proof = _extract_proof_from_body(url, body)
+            caller_headers: dict[str, str] = {}
+            for k, v in headers.items():
+                if k.lower() in _DROPPED_HEADER_NAMES or k.lower() == "cookie":
+                    continue
+                merge_header_case_insensitive(caller_headers, str(k), str(v))
+            merge_header_case_insensitive(
+                caller_headers, "X-Goog-AuthUser", str(auth_user or "0")
+            )
+            if g1_tier:
+                merge_header_case_insensitive(
+                    caller_headers, "X-AIStudio-G1-Tier", g1_tier
+                )
             ipc_params = {
                 "cookies": cookie_header,
                 "authUser": int(auth_user) if str(auth_user).isdigit() else 0,
                 "g1Tier": g1_tier,
                 "url": url,
-                "headers": clean_headers,
+                "headers": caller_headers,
                 "body": body,
                 "proofField": 0,
                 "proof": embedded_proof,
@@ -659,6 +676,13 @@ class HTTPStreamTransport:
                 yield ("error", err_detail)
             return
 
+        clean_headers = await _ensure_authorization_header(
+            headers,
+            auth_user=auth_user,
+            tier=tier,
+            auth_file=auth_file,
+            cookies=request_cookies,
+        )
         logger.debug("建立流式请求: url=%s, u/%s", url, auth_user)
 
         client = await self._get_client()

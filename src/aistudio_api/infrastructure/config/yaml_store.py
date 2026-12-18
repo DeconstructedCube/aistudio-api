@@ -96,7 +96,7 @@ def default_config() -> dict[str, object]:
                 "required_tiers": ["Ultra", "Ultra_20X"],
             },
             "pro_required": {
-                "contains": ["argon", "neon", "image", "imagen", "gemini-3.1-pro"],
+                "contains": ["neon", "image", "imagen", "gemini-3.1-pro"],
                 "required_tiers": ["Pro", "Ultra", "Ultra_20X"],
             },
         },
@@ -112,6 +112,10 @@ def default_config() -> dict[str, object]:
                     "daily_limit": 50,
                     "daily_token_limit": 5_000_000,
                 },
+                "decision_models": {
+                    "match": {"contains": ["decision"]},
+                    "daily_limit": 200,
+                },
                 "pro_models": {"match": {"contains": ["pro"]}, "daily_limit": 10},
                 "default_limit": 20,
             },
@@ -126,6 +130,10 @@ def default_config() -> dict[str, object]:
                     "daily_limit": 100,
                     "daily_token_limit": 10_000_000,
                 },
+                "decision_models": {
+                    "match": {"contains": ["decision"]},
+                    "daily_limit": 300,
+                },
                 "pro_models": {"match": {"contains": ["pro"]}, "daily_limit": 30},
                 "default_limit": 50,
             },
@@ -135,8 +143,8 @@ def default_config() -> dict[str, object]:
                     "daily_limit": 100,
                     "daily_token_limit": 25_000_000,
                 },
-                "argon_models": {
-                    "match": {"contains": ["argon", "neon"]},
+                "neon_models": {
+                    "match": {"contains": ["neon"]},
                     "daily_limit": 50,
                     "daily_token_limit": 15_000_000,
                 },
@@ -148,6 +156,10 @@ def default_config() -> dict[str, object]:
                     "match": {"contains": ["flash"]},
                     "daily_limit": 150,
                     "daily_token_limit": 25_000_000,
+                },
+                "decision_models": {
+                    "match": {"contains": ["decision"]},
+                    "daily_limit": 500,
                 },
                 "pro_models": {
                     "match": {"contains": ["pro"]},
@@ -161,8 +173,8 @@ def default_config() -> dict[str, object]:
                     "match": {"contains": ["hydrogen"]},
                     "daily_limit": 200,
                 },
-                "argon_models": {
-                    "match": {"contains": ["argon", "neon"]},
+                "neon_models": {
+                    "match": {"contains": ["neon"]},
                     "daily_limit": 200,
                 },
                 "carbon_models": {
@@ -175,6 +187,10 @@ def default_config() -> dict[str, object]:
                 },
                 "video_models": {"match": {"contains": ["veo"]}, "daily_limit": 50},
                 "flash_models": {"match": {"contains": ["flash"]}, "daily_limit": 200},
+                "decision_models": {
+                    "match": {"contains": ["decision"]},
+                    "daily_limit": 1000,
+                },
                 "pro_models": {"match": {"contains": ["pro"]}, "daily_limit": 100},
                 "default_limit": 200,
             },
@@ -183,8 +199,8 @@ def default_config() -> dict[str, object]:
                     "match": {"contains": ["hydrogen"]},
                     "daily_limit": 200,
                 },
-                "argon_models": {
-                    "match": {"contains": ["argon", "neon"]},
+                "neon_models": {
+                    "match": {"contains": ["neon"]},
                     "daily_limit": 200,
                 },
                 "carbon_models": {
@@ -197,6 +213,10 @@ def default_config() -> dict[str, object]:
                 },
                 "video_models": {"match": {"contains": ["veo"]}, "daily_limit": 50},
                 "flash_models": {"match": {"contains": ["flash"]}, "daily_limit": 200},
+                "decision_models": {
+                    "match": {"contains": ["decision"]},
+                    "daily_limit": 1000,
+                },
                 "pro_models": {"match": {"contains": ["pro"]}, "daily_limit": 100},
                 "default_limit": 200,
             },

@@ -365,7 +365,6 @@ def test_encode_request_body_handles_tool_config_semantically_and_preserves_ever
 
 def test_wire_codec_preserves_gc45_for_all_gemini4_models_and_clears_others():
     for model_name in (
-        "models/gemini-4-argon",
         "models/gemini-4-carbon",
         "models/gemini-4-hydrogen",
         "models/gemini-4-neon",
@@ -374,14 +373,18 @@ def test_wire_codec_preserves_gc45_for_all_gemini4_models_and_clears_others():
             model=model_name,
             prompt="hi",
         )
-        req.generation_config._set_slot(GenerationConfigIndex.ARGON_CAPABILITY_FLAG, 1)
+        req.generation_config._set_slot(
+            GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG, 1
+        )
         encoded = json.loads(AistudioWireCodec().encode(req))
-        assert encoded[3][GenerationConfigIndex.ARGON_CAPABILITY_FLAG] == 1
+        assert encoded[3][GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG] == 1
 
     req_g3 = AistudioWireCodec().build_request(
         model="models/gemini-3.8-flash",
         prompt="hi",
     )
-    req_g3.generation_config._set_slot(GenerationConfigIndex.ARGON_CAPABILITY_FLAG, 1)
+    req_g3.generation_config._set_slot(
+        GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG, 1
+    )
     encoded_g3 = json.loads(AistudioWireCodec().encode(req_g3))
-    assert len(encoded_g3[3]) <= GenerationConfigIndex.ARGON_CAPABILITY_FLAG
+    assert len(encoded_g3[3]) <= GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG

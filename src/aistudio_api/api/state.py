@@ -108,10 +108,6 @@ class RuntimeState:
         import time
 
         now = time.time()
-        if now - self._last_saved_time >= 5.0:
-            self.save_stats()
-            return
-
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -119,12 +115,17 @@ class RuntimeState:
             return
 
         task = getattr(self, "_save_task", None)
+        if now - self._last_saved_time >= 5.0:
+            if task is None or task.done():
+                self._save_task = loop.create_task(asyncio.to_thread(self.save_stats))
+            return
+
         if task is not None and not task.done():
             return
 
         async def _delayed():
             await asyncio.sleep(delay)
-            self.save_stats()
+            await asyncio.to_thread(self.save_stats)
 
         self._save_task = loop.create_task(_delayed())
 

@@ -121,7 +121,7 @@ async def test_parallel_function_call_signatures_stay_isolated():
     prep = PreparedRequest(url="https://example.test", headers={}, body="[]")
 
     events = [
-        ev async for ev in gateway.stream_chat(request=prep, model="gemini-4-argon")
+        ev async for ev in gateway.stream_chat(request=prep, model="gemini-4-neon")
     ]
     sig_positions = [
         (idx, val)
@@ -138,8 +138,8 @@ async def test_parallel_function_call_signatures_stay_isolated():
     assert "thought_signature" not in tool_calls_ev[1]
 
 
-def test_urlsafe_base64_tool_role_and_argon_slot45_cleanup():
-    """Issue #15: URL-safe Base64 normalized at wire boundary, tool/function role -> user, slot 45 cleared for non-argon."""
+def test_urlsafe_base64_tool_role_and_slot45_cleanup():
+    """Issue #15: URL-safe Base64 normalized at wire boundary, tool/function role -> user, slot 45 cleared for non-Gemini-4."""
     raw_bytes = b"hello-wire-thought-signature-payload"
     urlsafe_b64 = base64.urlsafe_b64encode(raw_bytes).decode("ascii").rstrip("=")
     std_b64 = base64.b64encode(raw_bytes).decode("ascii")
@@ -174,7 +174,7 @@ def test_urlsafe_base64_tool_role_and_argon_slot45_cleanup():
     assert part_wire[2] == ["image/png", std_b64]
     assert part_wire[14] == std_b64
     gc = wire[3]
-    assert len(gc) <= GenerationConfigIndex.ARGON_CAPABILITY_FLAG
+    assert len(gc) <= GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG
 
     from hashlib import sha256
 

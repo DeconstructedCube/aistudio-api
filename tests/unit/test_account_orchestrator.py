@@ -791,6 +791,89 @@ async def test_sticky_strategy_rotates_when_stickiness_threshold_exceeded(
         invalidate_config_cache()
 
 
+@pytest.mark.asyncio
+async def test_sticky_strategy_stays_sticky_when_all_accounts_exceed_threshold_and_for_decision_mixed_tiers(
+    tmp_path, monkeypatch
+):
+    """全员超过软阈值或混合 Free/Pro 池调用 decision 模型时，sticky 模式不得退化为每次调用都轮换账号。"""
+    from aistudio_api.infrastructure.config import (
+        invalidate_config_cache,
+        resolve_tier_quota_limits,
+    )
+
+    cfg = tmp_path / "sticky_all_over.yaml"
+    cfg.write_text(
+        "rotator:\n"
+        "  strategy: sticky\n"
+        "  stickiness_bonus: 400.0\n"
+        "  stickiness_threshold: 0.8\n"
+        "  tier_weights:\n"
+        "    Free: 0.0\n"
+        "    Pro: 1.0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AISTUDIO_CONFIG_FILE", str(cfg))
+    invalidate_config_cache()
+    try:
+        assert resolve_tier_quota_limits("Free", "gemini-decision-1").daily_limit == 200
+        assert resolve_tier_quota_limits("Pro", "gemini-decision-1").daily_limit == 500
+
+        store = AccountStore(accounts_dir=tmp_path / "accounts_decision_sticky")
+        service = AccountService(store)
+        pro_acc = service.save_account_from_cookies(
+            name="Pro u/0",
+            email="pro@example.test",
+            storage_state={"cookies": [{"name": "SID", "value": "sid_pro"}]},
+            cookie_id="cid_pro",
+            tier="Pro",
+        )
+        free_acc = service.save_account_from_cookies(
+            name="Free u/0",
+            email="free@example.test",
+            storage_state={"cookies": [{"name": "SID", "value": "sid_free"}]},
+            cookie_id="cid_free",
+            tier="Free",
+        )
+        session = GatewaySession()
+        await service.activate_account(pro_acc.id, session)
+        client = MagicMock(spec=AIStudioClient)
+        client.session = session
+        rotator = AccountRotator(store)
+        monkeypatch.setattr(runtime_state, "account_service", service)
+        monkeypatch.setattr(runtime_state, "rotator", rotator)
+        monkeypatch.setattr(runtime_state, "client", client)
+
+        # 1. Mixed Pro + Free pool: repeated decision calls stay sticky on active Pro account
+        for _ in range(50):
+            ctx = await ensure_active_account(
+                attempt=0, model="models/gemini-decision-1"
+            )
+            assert ctx is not None
+            active = service.get_active_account()
+            assert active is not None and active.id == pro_acc.id
+            rotator.record_success(pro_acc.id, model="models/gemini-decision-1")
+
+        # 2. All accounts above stickiness_threshold (0.8): must stay sticky until actual 429
+        for _ in range(400):
+            rotator.record_success(pro_acc.id, model="models/gemini-decision-1")
+        for _ in range(180):
+            rotator.record_success(free_acc.id, model="models/gemini-decision-1")
+
+        chosen_ids = []
+        for _ in range(5):
+            ctx = await ensure_active_account(
+                attempt=0, model="models/gemini-decision-1"
+            )
+            assert ctx is not None
+            active = service.get_active_account()
+            assert active is not None
+            chosen_ids.append(active.id)
+            rotator.record_success(active.id, model="models/gemini-decision-1")
+        assert len(set(chosen_ids)) == 1
+    finally:
+        invalidate_config_cache()
+
+
 def test_clear_model_cooldown_preserves_auth_errors_and_session_expired():
     """按模型清除 429 冷却不得误清除账号级的 auth_errors 或 session_expired 状态。"""
     stats = AccountStats(account_id="acc_iso")

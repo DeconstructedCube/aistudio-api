@@ -84,12 +84,48 @@ def _parse_tier_scalar(val: object) -> str | None:
     return None
 
 
+def normalize_sparse_jspb(raw_text: str) -> str:
+    """Strip XSSI prefix and fill omitted JSPB array holes ([, / ,, / ,]) with null outside strings."""
+    text = raw_text.strip().removeprefix(")]}'").strip()
+    if "," not in text:
+        return text
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    prev_token = ""
+    for ch in text:
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+            prev_token = ch
+            out.append(ch)
+            continue
+        if ch == "," and prev_token in ("[", ","):
+            out.append("null,")
+            prev_token = ","
+            continue
+        if ch == "]" and prev_token == ",":
+            out.append("null]")
+            prev_token = "]"
+            continue
+        if not ch.isspace():
+            prev_token = ch
+        out.append(ch)
+    return "".join(out)
+
+
 def parse_benefit_tier_response(raw_data: object) -> str:
     """解析 GetAiStudioBenefitTier 响应数组为标准权益名称 (Free / Pro / Ultra / Plus)。"""
     if isinstance(raw_data, str):
-        text = raw_data.strip().removeprefix(")]}'").strip()
-        if text.startswith("[,"):
-            text = "[null," + text[2:]
+        text = normalize_sparse_jspb(raw_data)
         try:
             raw_data = json.loads(text)
         except Exception:
@@ -106,15 +142,12 @@ def parse_benefit_tier_response(raw_data: object) -> str:
     parsed = _parse_tier_scalar(first)
     if parsed is not None:
         return parsed
-    # 兼容嵌套单层数组 [[1]] 或前置 null 的稀疏数组 [null, 1]
+    # 兼容嵌套单层数组 [[1]]；当 raw_data[0] 为 null 时 Field 1 为默认 0 (Free)，
+    # raw_data[1] 为 Field 2 布尔标志，绝不能当作权益枚举。
     if isinstance(first, list) and first:
         nested = _parse_tier_scalar(first[0])
         if nested is not None:
             return nested
-    if first is None and len(raw_data) > 1:
-        second = _parse_tier_scalar(raw_data[1])
-        if second is not None:
-            return second
     return "Free"
 
 
@@ -493,6 +526,7 @@ def parse_cookie_string(
 
 
 _META_CACHE: dict[Path, tuple[int, int, dict[str, object]]] = {}
+_AUTH_COOKIE_CACHE: dict[Path, tuple[int, int, dict[str, str]]] = {}
 
 
 def invalidate_meta_cache(auth_file: str | Path | None = None) -> None:
@@ -506,6 +540,17 @@ def invalidate_meta_cache(auth_file: str | Path | None = None) -> None:
             _META_CACHE.pop(meta_path, None)
         except Exception:
             _META_CACHE.clear()
+
+
+def invalidate_auth_cookie_cache(auth_file: str | Path | None = None) -> None:
+    """Clear cached auth.json cookies globally or for a specific path."""
+    if auth_file is None:
+        _AUTH_COOKIE_CACHE.clear()
+    else:
+        try:
+            _AUTH_COOKIE_CACHE.pop(Path(auth_file).resolve(), None)
+        except Exception:
+            _AUTH_COOKIE_CACHE.clear()
 
 
 def _read_meta_dict(auth_file: str | Path | None) -> dict[str, object]:
@@ -553,23 +598,34 @@ def get_tier_from_meta(auth_file: str | Path | None) -> str:
 
 
 def load_cookies_from_auth_file(auth_file: str | Path | None) -> dict[str, str]:
-    """Read cookies from auth_file into a name-value dictionary."""
+    """Read cookies from auth_file into a name-value dictionary with (mtime_ns, size) caching."""
     if not auth_file:
         return {}
     path = Path(auth_file)
-    if not path.is_file():
-        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        resolved = path.resolve()
+        st = resolved.stat()
+    except OSError:
+        return {}
+    cached = _AUTH_COOKIE_CACHE.get(resolved)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return dict(cached[2])
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
         cookies = data.get("cookies") or []
+        parsed_map: dict[str, str] = {}
         if isinstance(cookies, list):
-            return {
+            parsed_map = {
                 str(c.get("name") or ""): str(c.get("value") or "")
                 for c in cookies
                 if isinstance(c, dict) and c.get("name")
             }
-        if isinstance(cookies, dict):
-            return {str(k): str(v) for k, v in cookies.items() if k}
+        elif isinstance(cookies, dict):
+            parsed_map = {str(k): str(v) for k, v in cookies.items() if k}
+        if len(_AUTH_COOKIE_CACHE) > 512:
+            _AUTH_COOKIE_CACHE.clear()
+        _AUTH_COOKIE_CACHE[resolved] = (st.st_mtime_ns, st.st_size, parsed_map)
+        return dict(parsed_map)
     except Exception as e:
         logger.warning("读取 Cookie 文件失败 (%s): %s", auth_file, e)
     return {}
@@ -696,8 +752,9 @@ async def probe_account_benefit_tier(
     from aistudio_api.config import settings
 
     u_index = str(auth_user or "0")
+    rpc_cookies = filter_minimal_cookies(cookie_dict) or cookie_dict
     headers = build_makersuite_headers(
-        filter_minimal_cookies(cookie_dict),
+        rpc_cookies,
         auth_user=u_index,
         include_visit_id=True,
     )
@@ -864,36 +921,6 @@ async def rotate_google_cookies(
         return {"ok": False, "status": 0, "updated": [], "error": str(e)}
 
 
-def _infer_tier_from_list_models_body(raw_text: str) -> str | None:
-    """Fallback tier hint from ListModels response if GetAiStudioBenefitTier transiently fails."""
-    if not raw_text:
-        return None
-    try:
-        text = raw_text.strip().removeprefix(")]}'").strip()
-        data = json.loads(text)
-        if not isinstance(data, list) or not data or not isinstance(data[0], list):
-            return None
-        saw_ultra = False
-        saw_pro = False
-        for item in data[0]:
-            if not isinstance(item, list) or not item or not isinstance(item[0], str):
-                continue
-            raw_modes = (
-                item[82] if len(item) > 82 and isinstance(item[82], list) else []
-            )
-            if 4 in raw_modes and 3 not in raw_modes:
-                saw_ultra = True
-            elif 3 in raw_modes:
-                saw_pro = True
-        if saw_ultra:
-            return "Ultra"
-        if saw_pro:
-            return "Pro"
-    except Exception:
-        return None
-    return None
-
-
 async def probe_google_accounts_infinite(
     raw_or_dict: object,
     *,
@@ -948,8 +975,6 @@ async def probe_google_accounts_infinite(
                         client=client,
                         default=None,
                     )
-                    if probed_tier is None and resp.status_code == 200:
-                        probed_tier = _infer_tier_from_list_models_body(resp.text)
                     detected_tier = probed_tier or "Free"
                     detected_email = emails_map.get(u_index)
                     if not detected_email:
@@ -967,7 +992,8 @@ async def probe_google_accounts_infinite(
                             "status_code": resp.status_code,
                             "name": f"Google Account (u/{u_index})",
                             "email": detected_email,
-                            "tier": detected_tier,
+                            "tier": probed_tier,
+                            "tier_probed": probed_tier is not None,
                         }
                     )
                     logger.info(

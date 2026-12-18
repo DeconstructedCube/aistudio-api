@@ -46,7 +46,7 @@ def _replay_model_turn(
             ]
         }
     )
-    normalized = normalize_gemini_request(request, "gemini-4-argon")
+    normalized = normalize_gemini_request(request, "gemini-4-neon")
     body = json.loads(
         encode_request_body(
             model=normalized.model,

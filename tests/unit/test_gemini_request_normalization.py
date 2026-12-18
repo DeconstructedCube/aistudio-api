@@ -258,7 +258,7 @@ def test_normalize_gemini_request_thinking_and_reasoning_effort():
             "reasoning_effort": "low",
         }
     )
-    norm_effort = normalize_gemini_request(req_effort, "models/gemini-4-argon")
+    norm_effort = normalize_gemini_request(req_effort, "models/gemini-4-neon")
     assert norm_effort.generation_config_overrides == {
         "temperature": 1.0,
         "thinking_config": [1, None, None, 1],

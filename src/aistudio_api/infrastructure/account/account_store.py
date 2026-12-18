@@ -68,6 +68,9 @@ def _generate_account_id() -> str:
     return f"acc_{secrets.token_hex(4)}"
 
 
+CURRENT_TIER_PROBE_VERSION = 2
+
+
 @dataclass
 class AccountMeta:
     """账号元数据。"""
@@ -81,6 +84,7 @@ class AccountMeta:
     cookie_id: str | None = None
     tier: str = "Free"
     tier_checked_at: float | None = None
+    tier_probe_version: int = 0
     last_rotated_at: float | None = None
     enabled: bool = True
     group: str = "default"
@@ -110,6 +114,7 @@ class AccountMeta:
             tier_checked_at=float(str(data["tier_checked_at"]))
             if data.get("tier_checked_at") is not None
             else None,
+            tier_probe_version=int(str(data.get("tier_probe_version") or 0)),
             last_rotated_at=float(str(data["last_rotated_at"]))
             if data.get("last_rotated_at") is not None
             else None,
@@ -376,17 +381,26 @@ class AccountStore:
         account_id: str | None = None,
         auth_user: str = "0",
         cookie_id: str | None = None,
-        tier: str = "Free",
+        tier: str | None = None,
+        tier_checked_at: float | None = None,
         enabled: bool = True,
         group: str = "default",
         notes: str = "",
     ) -> AccountMeta:
-        """保存新账号。"""
+        """保存新账号。tier=None 时保留已存在账号的既有订阅等级，显式传入时按新探测/指定值更新。"""
+        from aistudio_api.infrastructure.account.cookie_parser import (
+            invalidate_auth_cookie_cache,
+            invalidate_meta_cache,
+            normalize_benefit_tier,
+        )
+
         with self._lock:
             registry = self._load_registry()
             now = datetime.now(UTC).isoformat()
             created_at = now
-            resolved_tier = tier or "Free"
+            explicit_tier = normalize_benefit_tier(tier) if tier is not None else None
+            authoritative_probe = tier_checked_at is not None
+            resolved_tier = explicit_tier or "Free"
             resolved_enabled = enabled
             resolved_group = group or "default"
             resolved_notes = notes
@@ -396,8 +410,17 @@ class AccountStore:
                     if acc.email == email and acc.auth_user == auth_user:
                         account_id = acc.id
                         created_at = acc.created_at
-                        if resolved_tier == "Free" and acc.tier and acc.tier != "Free":
+                        if (
+                            explicit_tier is None
+                            or (
+                                explicit_tier == "Free"
+                                and not authoritative_probe
+                                and acc.tier != "Free"
+                            )
+                        ) and acc.tier:
                             resolved_tier = acc.tier
+                        elif explicit_tier == "Ultra" and acc.tier == "Ultra_20X":
+                            resolved_tier = "Ultra_20X"
                         if resolved_group == "default" and acc.group:
                             resolved_group = acc.group
                         if not resolved_notes and acc.notes:
@@ -412,11 +435,16 @@ class AccountStore:
                     account_id = existing.id
                     created_at = existing.created_at
                     if (
-                        resolved_tier == "Free"
-                        and existing.tier
-                        and existing.tier != "Free"
-                    ):
+                        explicit_tier is None
+                        or (
+                            explicit_tier == "Free"
+                            and not authoritative_probe
+                            and existing.tier != "Free"
+                        )
+                    ) and existing.tier:
                         resolved_tier = existing.tier
+                    elif explicit_tier == "Ultra" and existing.tier == "Ultra_20X":
+                        resolved_tier = "Ultra_20X"
                     if resolved_group == "default" and existing.group:
                         resolved_group = existing.group
                     if not resolved_notes and existing.notes:
@@ -429,6 +457,16 @@ class AccountStore:
             account_dir = _safe_account_dir(self._accounts_dir, account_id)
             safe_id = account_dir.name
             existing_meta = registry.accounts.get(safe_id)
+            resolved_checked_at = (
+                tier_checked_at
+                if tier_checked_at is not None
+                else (existing_meta.tier_checked_at if existing_meta else None)
+            )
+            resolved_probe_version = (
+                CURRENT_TIER_PROBE_VERSION
+                if tier_checked_at is not None
+                else (existing_meta.tier_probe_version if existing_meta else 0)
+            )
             meta = AccountMeta(
                 id=safe_id,
                 name=name,
@@ -439,9 +477,8 @@ class AccountStore:
                 cookie_id=cookie_id
                 or (existing_meta.cookie_id if existing_meta else None),
                 tier=resolved_tier,
-                tier_checked_at=existing_meta.tier_checked_at
-                if existing_meta
-                else None,
+                tier_checked_at=resolved_checked_at,
+                tier_probe_version=resolved_probe_version,
                 last_rotated_at=existing_meta.last_rotated_at
                 if existing_meta
                 else None,
@@ -450,13 +487,11 @@ class AccountStore:
                 notes=resolved_notes,
             )
             account_dir.mkdir(parents=True, exist_ok=True)
-            _atomic_write_json(account_dir / "auth.json", storage_state)
+            auth_file_path = account_dir / "auth.json"
+            _atomic_write_json(auth_file_path, storage_state)
+            invalidate_auth_cookie_cache(auth_file_path)
             meta_file = account_dir / "meta.json"
             _atomic_write_json(meta_file, meta.to_dict())
-            from aistudio_api.infrastructure.account.cookie_parser import (
-                invalidate_meta_cache,
-            )
-
             invalidate_meta_cache(meta_file)
             registry.accounts[safe_id] = meta
             if registry.active_account_id is None:
@@ -521,6 +556,11 @@ class AccountStore:
             meta_path = account_dir / "meta.json"
             if meta_path.exists():
                 _atomic_write_json(meta_path, acc.to_dict())
+                from aistudio_api.infrastructure.account.cookie_parser import (
+                    invalidate_meta_cache,
+                )
+
+                invalidate_meta_cache(meta_path)
             self._save_registry(registry)
             return True
 
@@ -529,6 +569,7 @@ class AccountStore:
     ) -> bool:
         """更新账号的订阅权益等级 (Free / Pro / Ultra / Ultra_20X / Plus)，并持久化 meta.json 与 registry.json。"""
         from aistudio_api.infrastructure.account.cookie_parser import (
+            invalidate_meta_cache,
             normalize_benefit_tier,
         )
 
@@ -542,10 +583,12 @@ class AccountStore:
             acc.tier = clean_tier
             if checked_at is not None:
                 acc.tier_checked_at = checked_at
+                acc.tier_probe_version = CURRENT_TIER_PROBE_VERSION
             account_dir = _safe_account_dir(self._accounts_dir, acc.id)
             meta_path = account_dir / "meta.json"
             if meta_path.exists():
                 _atomic_write_json(meta_path, acc.to_dict())
+                invalidate_meta_cache(meta_path)
             self._save_registry(registry)
             return changed
 
@@ -556,6 +599,7 @@ class AccountStore:
         from aistudio_api.infrastructure.account.cookie_parser import (
             ROTATING_SESSION_COOKIE_NAMES,
             compute_session_anchor,
+            invalidate_auth_cookie_cache,
             load_cookies_from_auth_file,
         )
 
@@ -632,6 +676,7 @@ class AccountStore:
                         ]
                     }
                     _atomic_write_json(auth_path, payload)
+                    invalidate_auth_cookie_cache(auth_path)
                 if max_rotated > 0 and acc.last_rotated_at != max_rotated:
                     acc.last_rotated_at = max_rotated
                     meta_path = auth_path.parent / "meta.json"
@@ -673,6 +718,7 @@ class AccountStore:
     ) -> list[str]:
         from aistudio_api.infrastructure.account.cookie_parser import (
             compute_session_anchor,
+            invalidate_auth_cookie_cache,
             load_cookies_from_auth_file,
         )
 
@@ -705,6 +751,7 @@ class AccountStore:
                                 ]
                             },
                         )
+                        invalidate_auth_cookie_cache(p)
                     return []
             except Exception:
                 pass
@@ -762,6 +809,7 @@ class AccountStore:
                         ]
                     },
                 )
+                invalidate_auth_cookie_cache(apath)
                 updated_ids.append(acc_id)
 
             if rotated_at is not None and acc.last_rotated_at != rotated_at:

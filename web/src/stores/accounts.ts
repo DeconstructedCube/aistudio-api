@@ -278,6 +278,8 @@ export const useAccountsStore = defineStore('accounts', () => {
     }
   }
 
+  const refreshingTiers = ref(false)
+
   async function detectAccountTier(id: string) {
     const toast = useToastStore()
     try {
@@ -289,6 +291,24 @@ export const useAccountsStore = defineStore('accounts', () => {
       const msg = err instanceof Error ? err.message : '探测订阅等级失败'
       toast.error(msg)
       return null
+    }
+  }
+
+  async function refreshAllTiers() {
+    const toast = useToastStore()
+    refreshingTiers.value = true
+    try {
+      const res = await accountsApi.refreshAllTiers()
+      accounts.value = res.accounts
+      toast.success(`已校对 ${res.checked} 个账号订阅等级（变更 ${res.updated} 个）`)
+      await fetchAll()
+      return res
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '批量检测订阅等级失败'
+      toast.error(msg)
+      return null
+    } finally {
+      refreshingTiers.value = false
     }
   }
 
@@ -342,7 +362,9 @@ export const useAccountsStore = defineStore('accounts', () => {
     probeAndImport,
     importBundle,
     detectAccountEmail,
+    refreshingTiers,
     detectAccountTier,
+    refreshAllTiers,
     updateAccountTier,
     rotateAccountCookies,
     presets,

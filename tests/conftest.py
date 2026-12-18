@@ -39,7 +39,7 @@ paid_model_rules:
     contains: ["veo", "ultra"]
     required_tiers: ["Ultra", "Ultra_20X"]
   pro_required:
-    contains: ["argon", "gemini-4", "image", "imagen"]
+    contains: ["neon", "gemini-4", "image", "imagen"]
     required_tiers: ["Pro", "Ultra", "Ultra_20X"]
 rotator:
   max_retries: 5
@@ -69,9 +69,9 @@ tier_quotas:
       daily_limit: 10
     default_limit: 20
   Pro:
-    argon_models:
+    neon_models:
       match:
-        contains: ["argon", "gemini-4"]
+        contains: ["neon", "gemini-4"]
       daily_limit: 50
     flash_models:
       match:
@@ -87,9 +87,9 @@ tier_quotas:
       daily_limit: 50
     default_limit: 100
   Ultra:
-    argon_models:
+    neon_models:
       match:
-        contains: ["argon", "gemini-4"]
+        contains: ["neon", "gemini-4"]
       daily_limit: 250
     flash_models:
       match:

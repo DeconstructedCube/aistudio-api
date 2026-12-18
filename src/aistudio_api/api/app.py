@@ -96,7 +96,9 @@ async def lifespan(_app: FastAPI):
 
     yield
     logger.info("正在关闭服务")
-    bg_tasks = [t for t in (tier_task, rotate_task) if t and not t.done()]
+    bg_tasks: list[asyncio.Task[object]] = [
+        t for t in (tier_task, rotate_task) if t and not t.done()
+    ]
     for bg_task in bg_tasks:
         bg_task.cancel()
     if bg_tasks:

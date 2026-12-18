@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import secrets
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -228,13 +229,11 @@ def _sync_active_session_tier(
     client_obj = getattr(runtime_state, "client", None)
     gateway_session = client_obj.session if client_obj is not None else None
     active = account_service.get_active_account()
-    if (
-        gateway_session is not None
-        and active is not None
-        and active.id == account_id
-        and gateway_session.active_context is not None
-    ):
-        gateway_session.active_context.tier = normalize_benefit_tier(tier)
+    if gateway_session is not None and active is not None and active.id == account_id:
+        clean_tier = normalize_benefit_tier(tier)
+        gateway_session._tier = clean_tier
+        if gateway_session.active_context is not None:
+            gateway_session.active_context.tier = clean_tier
 
 
 @router.post("/{account_id}/detect-email", response_model=AccountResponse)
@@ -275,7 +274,9 @@ async def detect_account_email(
         log.info("更新账号邮箱: id=%s, email=%s", account_id, mask_email(email))
 
     if detected_tier:
-        account_service.update_account_tier(account_id, detected_tier)
+        account_service.update_account_tier(
+            account_id, detected_tier, checked_at=time.time()
+        )
         _sync_active_session_tier(
             runtime_state, account_service, account_id, detected_tier
         )
@@ -317,7 +318,9 @@ async def detect_account_tier(
             log.debug("探测账号 %s 订阅等级失败: %s", account_id, e)
 
     if detected_tier:
-        account_service.update_account_tier(account_id, detected_tier)
+        account_service.update_account_tier(
+            account_id, detected_tier, checked_at=time.time()
+        )
         _sync_active_session_tier(
             runtime_state, account_service, account_id, detected_tier
         )
@@ -327,6 +330,23 @@ async def detect_account_tier(
     if not acc:
         raise HTTPException(status_code=404, detail="账号不存在")
     return to_account_response(acc)
+
+
+@router.post("/refresh-tiers")
+async def refresh_all_account_tiers(
+    account_service: AccountService = Depends(get_account_service),
+    runtime_state: RuntimeState = Depends(get_runtime_state),
+) -> dict[str, object]:
+    """批量重新探测所有账号的邮箱与订阅权益等级 (Free / Plus / Pro / Ultra)。"""
+    from aistudio_api.application.background_tasks import auto_refresh_tiers
+
+    summary = await auto_refresh_tiers(
+        account_service._store,
+        runtime_state.client,
+        force=True,
+    )
+    accounts = [to_account_response(a) for a in account_service.list_accounts()]
+    return {"ok": True, **summary, "accounts": accounts}
 
 
 @router.put("/{account_id}/tier", response_model=AccountResponse)
@@ -341,7 +361,7 @@ async def update_account_tier_manual(
     if not acc:
         raise HTTPException(status_code=404, detail="账号不存在")
     clean_tier = normalize_benefit_tier(req.tier)
-    account_service.update_account_tier(account_id, clean_tier)
+    account_service.update_account_tier(account_id, clean_tier, checked_at=time.time())
     _sync_active_session_tier(runtime_state, account_service, account_id, clean_tier)
     model_discovery.invalidate_cache()
     log.info("手动更新账号订阅等级: id=%s, tier=%s", account_id, clean_tier)
@@ -738,6 +758,7 @@ async def import_cookies(
     cid = f"cookie_{secrets.token_hex(4)}"
     detected_email = req.email
     detected_tier = normalize_benefit_tier(req.tier) if req.tier else None
+    tier_checked_at: float | None = None
     if not detected_email or not detected_tier:
         raw_cookies_list = storage_state.get("cookies")
         if isinstance(raw_cookies_list, list):
@@ -759,7 +780,7 @@ async def import_cookies(
                         )
                         if probed:
                             detected_tier = probed
-    detected_tier = detected_tier or "Free"
+                            tier_checked_at = time.time()
     account = account_service.save_account_from_cookies(
         name=name,
         email=detected_email,
@@ -768,6 +789,7 @@ async def import_cookies(
         auth_user=req.auth_user or "0",
         cookie_id=cid,
         tier=detected_tier,
+        tier_checked_at=tier_checked_at,
     )
     if runtime_state.rotator:
         runtime_state.rotator.add_account(account.id)
@@ -968,8 +990,11 @@ async def import_bundle(
         acc_email = str(item["email"]) if item.get("email") else None
         acc_auth_user = str(item.get("auth_user") or item.get("authUser") or "0")
         raw_item_tier = item.get("tier") or item.get("g1Tier")
-        acc_tier = normalize_benefit_tier(str(raw_item_tier)) if raw_item_tier else ""
-        if not acc_email or not acc_tier:
+        acc_tier: str | None = (
+            normalize_benefit_tier(str(raw_item_tier)) if raw_item_tier else None
+        )
+        acc_tier_checked_at: float | None = None
+        if not acc_email or acc_tier is None:
             raw_cookies_list = storage_state.get("cookies")
             if isinstance(raw_cookies_list, list):
                 cookie_dict = {
@@ -983,14 +1008,14 @@ async def import_bundle(
                             acc_email = await probe_account_email(
                                 cookie_dict, auth_user=acc_auth_user
                             )
-                    if not acc_tier:
+                    if acc_tier is None:
                         with contextlib.suppress(Exception):
                             probed = await probe_account_benefit_tier(
                                 cookie_dict, auth_user=acc_auth_user, default=None
                             )
                             if probed:
                                 acc_tier = probed
-        acc_tier = acc_tier or "Free"
+                                acc_tier_checked_at = time.time()
         cid = f"cookie_{secrets.token_hex(4)}"
 
         account = account_service.save_account_from_cookies(
@@ -1000,6 +1025,7 @@ async def import_bundle(
             auth_user=acc_auth_user,
             cookie_id=cid,
             tier=acc_tier,
+            tier_checked_at=acc_tier_checked_at,
         )
         rotator = getattr(runtime_state, "rotator", None)
         if rotator:

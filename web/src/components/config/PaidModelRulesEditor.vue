@@ -202,7 +202,7 @@ function updateRequiredTiers(key: string, tiers: string[]) {
           <ConfigTagList
             :model-value="rule.contains || []"
             label="包含关键词 (contains)"
-            placeholder="如 argon, carbon, veo"
+            placeholder="如 neon, carbon, veo"
             @update:model-value="updateMatchList(String(ruleKey), 'contains', $event as string[])"
           />
           <ConfigTagList

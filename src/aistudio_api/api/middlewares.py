@@ -45,9 +45,14 @@ async def logging_and_dump_middleware(request: Request, call_next):
     headers_dict = None
     query_dict = None
     req_model: str | None = None
-    if path.startswith("/v1beta/models/"):
-        req_model = path.removeprefix("/v1beta/models/").split(":", 1)[0] or None
-    elif path == "/v1beta/decisions":
+    if path.startswith(("/v1beta/models/", "/v1/models/")):
+        req_model = (
+            path.removeprefix("/v1beta/models/")
+            .removeprefix("/v1/models/")
+            .split(":", 1)[0]
+            or None
+        )
+    elif path in ("/v1beta/decisions", "/v1/decisions"):
         req_model = "gemini-decision-1"
 
     if dump_enabled:

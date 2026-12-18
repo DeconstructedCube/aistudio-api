@@ -125,7 +125,7 @@ Google AI Studio 在 Web 端（`alkalimakersuite-pa.clients6.google.com`）与�
 | **`18`** | `seed` | `int \| null` | 随机种子（Field 19） |
 | **`24`** | `video_config` | `list \| null` | 视频生成配置：`[aspect_ratio, duration, resolution]` |
 | **`26`** | `output_resolution` | `list[str] \| null` | 生图分辨率配置，如 `["1:1", "1K"]` |
-| **`45`** | `argon_capability_flag` | `object \| null` | Argon 系列专用能力标记（非 Argon 模型发送前清空） |
+| **`45`** | `long_output_capability_flag` | `int \| null` | Gemini 4 系列长输出能力标记 (`output_continuation`, 非 Gemini 4 模型发送前清空) |
 ---
 
 ## 5. 安全策略 (SafetySettings)

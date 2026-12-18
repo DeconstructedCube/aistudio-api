@@ -131,6 +131,17 @@ async function handleDeletePreset(presetId: string, name: string) {
         <Button
           variant="outline"
           size="md"
+          :loading="accountsStore.refreshingTiers"
+          title="向 Google AI Studio 重新探测全部账号邮箱与订阅等级"
+          @click="accountsStore.refreshAllTiers()"
+        >
+          <RotateCcw class="w-4 h-4" />
+          <span>重检订阅等级</span>
+        </Button>
+
+        <Button
+          variant="outline"
+          size="md"
           :loading="systemStore.switchingNext"
           title="手动顺延切换至下一个可用账号"
           @click="handleForceNext"

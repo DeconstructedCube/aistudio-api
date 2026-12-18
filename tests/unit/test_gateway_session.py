@@ -221,13 +221,13 @@ async def test_streaming_gateway_raises_transport_error_instead_of_http_0():
         url="https://example.com",
         headers={},
         body="[]",
-        model="models/gemini-4-argon",
+        model="models/gemini-4-neon",
         snapshot="!snap",
     )
 
     with pytest.raises(TransportError, match="ReadTimeout"):
         async for _ in gateway.stream_chat(
-            request=prepared, model="models/gemini-4-argon"
+            request=prepared, model="models/gemini-4-neon"
         ):
             pass
 

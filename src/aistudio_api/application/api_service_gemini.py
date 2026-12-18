@@ -628,6 +628,7 @@ async def handle_gemini_decisions(
                 else request_context_snapshot(client)
             )
             request_ctx = effective_ctx
+            request_account(request_ctx)
             logger.info(
                 "Decisions 请求: model=%s, questions=%d, 尝试=%d/%d",
                 norm_model,
@@ -645,26 +646,20 @@ async def handle_gemini_decisions(
             ):
                 prepared = None
             if prepared is None or force_recreate:
-                if (
-                    isinstance(effective_ctx, SessionContext)
+                ctx_arg = (
+                    effective_ctx
+                    if isinstance(effective_ctx, SessionContext)
                     and effective_ctx.auth_file
-                ):
-                    prepared = await client.prepare_decision_request(
-                        model=norm_model,
-                        raw_input=req.input,
-                        questions=questions_dict,
-                        temperature=req.temperature,
-                        force_recreate_signer=force_recreate,
-                        ctx=effective_ctx,
-                    )
-                else:
-                    prepared = await client.prepare_decision_request(
-                        model=norm_model,
-                        raw_input=req.input,
-                        questions=questions_dict,
-                        temperature=req.temperature,
-                        force_recreate_signer=force_recreate,
-                    )
+                    else None
+                )
+                prepared = await client.prepare_decision_request(
+                    model=norm_model,
+                    raw_input=req.input,
+                    questions=questions_dict,
+                    temperature=req.temperature,
+                    force_recreate_signer=force_recreate,
+                    ctx=ctx_arg,
+                )
             request_ctx = prepared.ctx or effective_ctx
             auth_manager.current_prepared = prepared
             result = await client.create_decision(

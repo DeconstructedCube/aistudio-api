@@ -37,6 +37,11 @@ export const accountsApi = {
       method: 'POST',
     })
   },
+  refreshAllTiers(): Promise<{ ok: boolean; checked: number; updated: number; upgraded: number; accounts: Account[] }> {
+    return request('/api/accounts/refresh-tiers', {
+      method: 'POST',
+    })
+  },
   updateTier(id: string, tier: string): Promise<Account> {
     return request<Account>(`/api/accounts/${encodeURIComponent(id)}/tier`, {
       method: 'PUT',

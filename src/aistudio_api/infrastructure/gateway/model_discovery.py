@@ -96,13 +96,6 @@ _FALLBACK_MODELS = [
         "description": "Gemini 4 Hydrogen flagship model",
     },
     {
-        "id": "gemini-4-argon",
-        "displayName": "Gemini 4 Argon",
-        "description": "Gemini 4 Argon Pro flagship model",
-        "paid": True,
-        "accessModes": [3],
-    },
-    {
         "id": "gemini-4-neon",
         "displayName": "Gemini 4 Neon",
         "description": "Gemini 4 Neon Pro flagship model",
@@ -203,6 +196,15 @@ _FALLBACK_MODELS = [
         "outputTokenLimit": 1,
         "supportedGenerationMethods": ["createDecision"],
     },
+    {
+        "id": "gemini-decision-2",
+        "displayName": "Gemini Decision 2",
+        "description": "Frontier calibrated multimodal decision model for yes/no, choice, and rubric questions",
+        "category": "decision",
+        "inputTokenLimit": 262144,
+        "outputTokenLimit": 1,
+        "supportedGenerationMethods": ["createDecision"],
+    },
 ]
 
 
@@ -212,12 +214,28 @@ class ModelDiscoveryService:
     def __init__(self, cache_ttl_seconds: int = 600) -> None:
         self._cache_ttl = cache_ttl_seconds
         self._cached_models: list[dict[str, object]] = []
+        self._cached_by_id: dict[str, dict[str, object]] = {}
         self._last_fetched_at: float = 0.0
         self._is_fallback: bool = False
         self._quota_family_map: dict[str, str] = {}
-        self._quota_family_members: dict[str, list[str]] = {}
+        self._quota_family_members: dict[str, tuple[str, ...]] = {}
         self._lock = asyncio.Lock()
         self._http_client: httpx.AsyncClient | None = None
+
+    def _rebuild_model_index(self) -> None:
+        idx: dict[str, dict[str, object]] = {}
+        for model_info in self._cached_models:
+            model_raw_id = str(model_info.get("id") or model_info.get("name") or "")
+            clean = model_raw_id.removeprefix("models/").lower()
+            if clean:
+                idx.setdefault(clean, model_info)
+            raw_aliases = model_info.get("aliases")
+            if isinstance(raw_aliases, list):
+                for alias in raw_aliases:
+                    clean_alias = str(alias).removeprefix("models/").lower()
+                    if clean_alias:
+                        idx.setdefault(clean_alias, model_info)
+        self._cached_by_id = idx
 
     def _get_http_client(self) -> httpx.AsyncClient:
         from aistudio_api.config import settings
@@ -325,23 +343,37 @@ class ModelDiscoveryService:
                 merged_by_id: dict[str, dict[str, object]] = {}
                 first_quota_cred: tuple[dict[str, str], str, str] | None = None
                 try:
-                    for cdict, u_idx, tier_val in candidates:
+
+                    async def _fetch_candidate(
+                        cdict: dict[str, str], u_idx: str, tier_val: str
+                    ) -> tuple[
+                        tuple[dict[str, str], str, str], list[dict[str, object]]
+                    ]:
                         try:
-                            fetched = await self._fetch_via_http(
-                                cdict, u_idx, tier=tier_val
+                            return (
+                                (cdict, u_idx, tier_val),
+                                await self._fetch_via_http(cdict, u_idx, tier=tier_val),
                             )
-                            if fetched:
-                                if first_quota_cred is None:
-                                    first_quota_cred = (cdict, u_idx, tier_val)
-                                for m in fetched:
-                                    mid = str(m.get("id") or "")
-                                    if mid and mid not in merged_by_id:
-                                        merged_by_id[mid] = m
                         except Exception as e:
                             logger.debug("拉取模型列表失败 (tier=%s): %s", tier_val, e)
+                            return (cdict, u_idx, tier_val), []
+
+                    batch_results = await asyncio.gather(
+                        *(_fetch_candidate(c, u, t) for c, u, t in candidates)
+                    )
+                    for cred, fetched in batch_results:
+                        if not fetched:
+                            continue
+                        if first_quota_cred is None:
+                            first_quota_cred = cred
+                        for m in fetched:
+                            mid = str(m.get("id") or "")
+                            if mid and mid not in merged_by_id:
+                                merged_by_id[mid] = m
                     if merged_by_id:
                         models = list(merged_by_id.values())
                         self._cached_models = models
+                        self._rebuild_model_index()
                         self._last_fetched_at = time.time()
                         self._is_fallback = False
                         logger.info("已更新上游模型列表: count=%d", len(models))
@@ -359,6 +391,7 @@ class ModelDiscoveryService:
                     await self.close()
             if not self._cached_models:
                 self._cached_models = [dict(m) for m in _FALLBACK_MODELS]
+                self._rebuild_model_index()
                 self._last_fetched_at = time.time()
                 self._is_fallback = True
 
@@ -388,6 +421,12 @@ class ModelDiscoveryService:
     def get_cached_model_info(self, model_id: str) -> Mapping[str, object] | None:
         """同步查询已缓存的模型元数据（不触发网络请求）。"""
         clean_target = model_id.removeprefix("models/").lower()
+        if not self._cached_models:
+            return None
+        if self._cached_by_id:
+            hit = self._cached_by_id.get(clean_target)
+            if hit is not None:
+                return hit
         for model_info in self._cached_models:
             model_raw_id = str(model_info.get("id") or model_info.get("name") or "")
             if model_raw_id.removeprefix("models/").lower() == clean_target:
@@ -415,7 +454,7 @@ class ModelDiscoveryService:
         members = self._quota_family_members.get(family)
         if not members:
             return (clean,)
-        return tuple(members)
+        return members
 
     def is_model_allowed_for_tier(self, model_id: str, tier: str | None) -> bool:
         """根据 config.yaml 付费规则以及缓存的 ListModels accessModes 判断指定订阅等级是否可访问该模型。"""
@@ -571,14 +610,16 @@ class ModelDiscoveryService:
                     family_map[clean_id] = family_id
         if family_map:
             # 由最终归属重建成员，合并重复家族并移除跨家族的过期关联。
-            family_members: dict[str, list[str]] = {}
+            family_members_lists: dict[str, list[str]] = {}
             for model_id, family_id in family_map.items():
-                family_members.setdefault(family_id, []).append(model_id)
+                family_members_lists.setdefault(family_id, []).append(model_id)
             self._quota_family_map = family_map
-            self._quota_family_members = family_members
+            self._quota_family_members = {
+                fam: tuple(members) for fam, members in family_members_lists.items()
+            }
             logger.debug(
                 "已同步上游配额分组: families=%d, models=%d",
-                len(family_members),
+                len(self._quota_family_members),
                 len(family_map),
             )
         return family_map

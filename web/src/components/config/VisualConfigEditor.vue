@@ -458,7 +458,7 @@ onBeforeRouteLeave(async (_to, _from, next) => {
       <input
         v-model="filterKeyword"
         type="text"
-        :placeholder="activeTab === 'quotas' ? '筛选额度规则或模型覆盖（如：hydrogen、argon、flash）...' : '在下方快速筛选规则组或模型名称（如：image、gemini、gemma）...'"
+        :placeholder="activeTab === 'quotas' ? '筛选额度规则或模型覆盖（如：hydrogen、neon、flash）...' : '在下方快速筛选规则组或模型名称（如：image、gemini、gemma）...'"
         class="w-full pl-10 pr-4 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs outline-none focus:bg-white focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 font-mono transition-all"
       >
     </div>

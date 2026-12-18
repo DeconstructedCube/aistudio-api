@@ -128,7 +128,7 @@ class LocalIpcProofSigner:
         if not cookie_header:
             raise ValueError("Cannot mint proof: cookies are empty")
 
-        g1_tier = get_tier_header_value(tier) or "TIER0"
+        g1_tier = get_tier_header_value(tier) or ""
         normalized_model = model if model.startswith("models/") else f"models/{model}"
 
         payload: dict[str, object] = {

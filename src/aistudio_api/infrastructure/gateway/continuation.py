@@ -32,9 +32,9 @@ def build_continuation_body(
         arr[TopLevelIndex.REQUEST_FLAG] = None
     gc = arr[TopLevelIndex.GENERATION_CONFIG]
     if isinstance(gc, list):
-        while len(gc) <= GenerationConfigIndex.ARGON_CAPABILITY_FLAG:
+        while len(gc) <= GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG:
             gc.append(None)
-        gc[GenerationConfigIndex.ARGON_CAPABILITY_FLAG] = 1
+        gc[GenerationConfigIndex.LONG_OUTPUT_CAPABILITY_FLAG] = 1
         gc[GenerationConfigIndex.MAX_TOKENS] = min(
             total_limit, (round_index + 1) * CONTINUATION_ROUND_TOKENS
         )
