@@ -105,6 +105,33 @@ jobs:
 
       - name: Run Go WAA Signer Tests
         run: bash waa-signer/build.sh --test
+
+  windows-signer-check:
+    name: Windows signer (Zig, amd64)
+    needs: changes
+    if: ${{ needs.changes.outputs.signer == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: waa-signer/go.mod
+          cache-dependency-path: waa-signer/go.sum
+      - name: Test the Windows build
+        run: ./waa-signer/build.ps1 -Test
+      - name: Build and run the standalone binary check
+        run: ./waa-signer/build.ps1
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - name: Test the Python process wrapper on Windows
+        run: uv run --extra test pytest tests/unit/test_waa_engine.py
+
   frontend-check:
     name: Frontend Quality & Build
     needs: changes
