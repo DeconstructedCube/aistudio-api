@@ -1038,3 +1038,48 @@ model_defaults:
             normalize_gemini_request(req_cached, "gemini-4-neon")
     finally:
         invalidate_config_cache()
+
+
+@pytest.mark.parametrize(
+    ("model", "level", "expected"),
+    [
+        ("gemini-helium", "MINIMAL", 4),
+        ("gemini-helium", "XHIGH", 6),
+        ("gemini-4-hydrogen", "XHIGH", 6),
+        ("gemini-4-neon", "XHIGH", 6),
+    ],
+)
+@pytest.mark.parametrize("via_effort", [False, True], ids=["thinkingLevel", "effort"])
+def test_model_thinking_levels_preserve_wire_values(model, level, expected, via_effort):
+    fields = (
+        {"reasoningEffort": level.lower()}
+        if via_effort
+        else {"generationConfig": {"thinkingConfig": {"thinkingLevel": level}}}
+    )
+    req = GeminiGenerateContentRequest.model_validate(
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+            **fields,
+        }
+    )
+
+    result = normalize_gemini_request(req, model)
+    assert result.generation_config_overrides is not None
+    assert result.generation_config_overrides["thinking_config"] == [
+        1,
+        None,
+        None,
+        expected,
+    ]
+
+
+@pytest.mark.parametrize("model", ["gemini-4-hydrogen", "gemini-4-neon"])
+def test_minimal_effort_still_rejected_on_hydrogen_and_neon(model):
+    req = GeminiGenerateContentRequest.model_validate(
+        {
+            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+            "reasoningEffort": "minimal",
+        }
+    )
+    with pytest.raises(ValueError, match="minimal thinkingLevel"):
+        normalize_gemini_request(req, model)
