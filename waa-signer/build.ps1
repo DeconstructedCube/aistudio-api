@@ -406,7 +406,7 @@ if ($ForceDownload -or -not (Test-Path $LibStatic) -or -not (Test-Path $HeaderAp
     if (-not $downloadSuccess) {
         Write-Host ""
         Write-Host "错误: 自动下载 SpiderMonkey 静态依赖包失败。" -ForegroundColor Red
-        Write-Host "请尝试使用 --Proxy http://127.0.0.1:7890 重试，或手动下载后放入 $DepsRoot\:" -ForegroundColor Yellow
+        Write-Host "请尝试使用 -Proxy http://127.0.0.1:7890 重试，或手动下载后放入 $DepsRoot\:" -ForegroundColor Yellow
         Write-Host "  https://github.com/Mag1cFall/firefox/releases/download/$SM_VERSION/$Tarball" -ForegroundColor Cyan
         exit 1
     }
@@ -457,12 +457,12 @@ if (-not (Test-Path $BinDir)) {
 Write-Host ">>> 开始编译 waa-signer.exe (CGO_ENABLED=1 GOOS=windows GOARCH=amd64)..." -ForegroundColor Cyan
 $ldflags = "-s -w"
 if (-not [string]::IsNullOrWhiteSpace($ExtLdFlags)) {
-    $ldflags += " -extldflags `"$ExtLdFlags`""
+    $ldflags += " -linkmode external -extldflags '$ExtLdFlags'"
 }
 
 $TmpExe = "$OutExe.tmp"
 Remove-Item $TmpExe -Force -ErrorAction SilentlyContinue
-& go build -buildvcs=false -trimpath -tags "netgo,osusergo" -ldflags "$ldflags" -o $TmpExe ./cmd/waa-signer
+& go build -buildvcs=false -trimpath -tags "netgo,osusergo" "-ldflags=$ldflags" -o $TmpExe ./cmd/waa-signer
 if ($LASTEXITCODE -ne 0) {
     Remove-Item $TmpExe -Force -ErrorAction SilentlyContinue
     Write-Host "错误: 编译 waa-signer.exe 失败！" -ForegroundColor Red
