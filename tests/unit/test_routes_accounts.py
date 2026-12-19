@@ -11,7 +11,8 @@ from aistudio_api.api.app import app
 from aistudio_api.api.state import runtime_state
 from aistudio_api.application.account_rotator import AccountRotator
 from aistudio_api.application.account_service import AccountService
-from aistudio_api.infrastructure.account.account_store import AccountMeta, AccountStore
+from aistudio_api.infrastructure.account.account_models import AccountMeta
+from aistudio_api.infrastructure.account.account_store import AccountStore
 from aistudio_api.infrastructure.gateway.session import GatewaySession
 
 
@@ -60,21 +61,6 @@ async def test_accounts_html_navigation_headers():
 
 
 @pytest.mark.asyncio
-async def test_accounts_json_api_headers():
-    """Verify that calling /accounts with Accept: application/json returns JSON with cache isolation headers."""
-    async with _client() as client:
-        resp = await client.get("/accounts", headers={"Accept": "application/json"})
-        assert resp.status_code == 200
-        assert "application/json" in resp.headers.get("Content-Type", "")
-        assert "Accept" in resp.headers.get("Vary", "")
-        assert "no-store" in resp.headers.get("Cache-Control", "")
-        data = resp.json()
-        assert isinstance(data, list)
-        assert len(data) == 1
-        assert data[0]["id"] == "acc_1"
-
-
-@pytest.mark.asyncio
 async def test_api_accounts_endpoint_headers():
     """Verify that the dedicated /api/accounts endpoint returns JSON with cache isolation headers."""
     async with _client() as client:
@@ -91,25 +77,9 @@ async def test_api_accounts_endpoint_headers():
 
 
 @pytest.mark.asyncio
-async def test_api_accounts_and_legacy_accounts_parity():
-    """Verify that /api/accounts and /accounts return identical payload for JSON clients."""
-    async with _client() as client:
-        resp_legacy = await client.get(
-            "/accounts", headers={"Accept": "application/json"}
-        )
-        resp_api = await client.get(
-            "/api/accounts", headers={"Accept": "application/json"}
-        )
-        assert resp_legacy.status_code == 200
-        assert resp_api.status_code == 200
-        assert resp_legacy.json() == resp_api.json()
-
-
-@pytest.mark.asyncio
 async def test_issue_5_cache_isolation_regression():
     """Regression test for Issue #5:
-    Ensure that a client requesting HTML followed by JSON (or vice-versa) receives distinct
-    content types and both responses carry Vary: Accept and Cache-Control: no-store headers.
+    Ensure that SPA HTML navigation and /api/accounts JSON carry Vary: Accept and Cache-Control: no-store.
     """
     async with _client() as client:
         html_resp = await client.get("/accounts", headers={"Accept": "text/html"})
@@ -119,7 +89,7 @@ async def test_issue_5_cache_isolation_regression():
         assert "no-store" in html_resp.headers.get("Cache-Control", "")
 
         json_resp = await client.get(
-            "/accounts", headers={"Accept": "application/json"}
+            "/api/accounts", headers={"Accept": "application/json"}
         )
         assert json_resp.status_code == 200
         assert "application/json" in json_resp.headers.get("Content-Type", "")

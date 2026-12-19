@@ -288,13 +288,21 @@ func orderedHeaderNames(headers fhttp.Header, host string) []string {
 			order = noStoreFetchHeaderOrder
 			if headers.Get("Content-Type") == "" {
 				order = slices.DeleteFunc(slices.Clone(order), func(name string) bool { return name == "content-length" })
-				order = slices.Insert(order, slices.Index(order, "te"), "content-length")
+				if idx := slices.Index(order, "te"); idx >= 0 {
+					order = slices.Insert(order, idx, "content-length")
+				} else {
+					order = append(order, "content-length")
+				}
 			}
 		}
 	}
 	if headers.Get("Sec-Fetch-Dest") == "font" && !strings.HasPrefix(headers.Get("Referer"), headers.Get("Origin")+"/") {
 		order = slices.DeleteFunc(slices.Clone(order), func(name string) bool { return name == "origin" })
-		order = slices.Insert(order, slices.Index(order, "referer"), "origin")
+		if idx := slices.Index(order, "referer"); idx >= 0 {
+			order = slices.Insert(order, idx, "origin")
+		} else {
+			order = append(order, "origin")
+		}
 	}
 	seen := make(map[string]struct{}, len(order))
 	for _, name := range order {

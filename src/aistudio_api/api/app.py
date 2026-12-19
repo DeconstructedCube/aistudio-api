@@ -20,6 +20,7 @@ from aistudio_api.application.background_tasks import (
     auto_refresh_tiers,
     cookie_rotation_loop,
 )
+from aistudio_api.application.call_history import call_history_store
 from aistudio_api.application.error_classifier import classify_gemini_error_payload
 from aistudio_api.config import settings
 from aistudio_api.infrastructure.account import account_store as account_store_mod
@@ -35,7 +36,7 @@ from aistudio_api.infrastructure.waa import daemon as waa_daemon
 
 from .dependencies import require_api_key, require_web_auth
 from .middlewares import (
-    logging_and_dump_middleware as _logging_and_dump_middleware,
+    logging_and_dump_middleware,
     spa_navigation_middleware as _spa_navigation_middleware,
 )
 from .routes_accounts import router as accounts_router
@@ -106,6 +107,7 @@ async def lifespan(_app: FastAPI):
     for pending_save in (
         getattr(runtime_state, "_save_task", None),
         getattr(rotator, "_save_task", None),
+        getattr(call_history_store, "_save_task", None),
     ):
         done_fn = getattr(pending_save, "done", None)
         cancel_fn = getattr(pending_save, "cancel", None)
@@ -115,6 +117,7 @@ async def lifespan(_app: FastAPI):
     runtime_state.save_stats()
     if rotator is not None and callable(getattr(rotator, "save_state", None)):
         rotator.save_state()
+    call_history_store._flush_sync()
     if client:
         try:
             await client.close()
@@ -134,7 +137,6 @@ app.include_router(system_protected_router, dependencies=[Depends(require_web_au
 app.include_router(
     accounts_router, prefix="/api", dependencies=[Depends(require_web_auth)]
 )
-app.include_router(accounts_router, dependencies=[Depends(require_web_auth)])
 app.include_router(gemini_router, dependencies=[Depends(require_api_key)])
 app.include_router(models_router, dependencies=[Depends(require_api_key)])
 app.include_router(live_router)
@@ -195,16 +197,13 @@ async def validation_exception_handler(
     )
 
 
-@app.middleware("http")
-async def logging_and_dump_middleware(request: Request, call_next):
-    return await _logging_and_dump_middleware(request, call_next)
+app.middleware("http")(logging_and_dump_middleware)
 
 
 static_dir = Path(__file__).resolve().parents[1] / "static"
 index_html_path = static_dir / "index.html"
 
 if static_dir.is_dir():
-    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
     assets_dir = static_dir / "assets"
     if assets_dir.is_dir():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")

@@ -16,6 +16,9 @@ from aistudio_api.domain.errors import (
 )
 from aistudio_api.domain.models import ThoughtSignatureEvent
 from aistudio_api.infrastructure.config import is_gemini4_model
+from aistudio_api.infrastructure.gateway.builtin_tools import (
+    supports_long_output_capability,
+)
 from aistudio_api.infrastructure.gateway.client import PreparedRequest
 from aistudio_api.infrastructure.gateway.continuation import (
     MAX_CONTINUATION_ROUNDS,
@@ -27,17 +30,14 @@ from aistudio_api.infrastructure.gateway.session import GatewaySession
 from aistudio_api.infrastructure.gateway.stream_parser import (
     IncrementalJSONStreamParser,
 )
-from aistudio_api.infrastructure.gateway.wire_codec import (
-    _supports_long_output_capability,
-)
 from aistudio_api.infrastructure.gateway.wire_parser import (
     WIRE_RESPONSE_ID_INDEX,
     is_terminal_wire_finish_reason,
     is_upstream_policy_block_text,
-    parse_chunk_usage,
     parse_response_chunk,
 )
 from aistudio_api.infrastructure.gateway.wire_spec import WIRE_FINISH_REASON_CONTINUING
+from aistudio_api.infrastructure.gateway.wire_usage_parser import parse_chunk_usage
 from aistudio_api.infrastructure.utils.logger import get_logger
 
 logger = get_logger("streaming")
@@ -59,7 +59,7 @@ class StreamingGateway:
             raise RuntimeError("gateway session is required for streaming")
         request_body = request.body
         logger.debug("开始流式解析: model=%s, body_len=%d", model, len(request_body))
-        supports_continuation = _supports_long_output_capability(model)
+        supports_continuation = supports_long_output_capability(model)
         total_output_limit = request.max_tokens or 1048576
         cumulative_usage: dict[str, object] | None = None
         final_finish_reason: int | None = None

@@ -237,17 +237,17 @@ class AIStudioClient:
                 generation_config_overrides=generation_config_overrides,
                 force_recreate_signer=force_recreate_signer,
             )
+        from aistudio_api.infrastructure.gateway.builtin_tools import (
+            supports_long_output_capability,
+        )
         from aistudio_api.infrastructure.gateway.continuation import (
             MAX_CONTINUATION_ROUNDS,
             build_continuation_body,
             merge_candidate_output,
             should_continue_output,
         )
-        from aistudio_api.infrastructure.gateway.wire_codec import (
-            _supports_long_output_capability,
-        )
 
-        supports_continuation = _supports_long_output_capability(model)
+        supports_continuation = supports_long_output_capability(model)
         total_output_limit = effective_prep.max_tokens or 1048576
         current_body = effective_prep.body
         merged_output: ModelOutput | None = None

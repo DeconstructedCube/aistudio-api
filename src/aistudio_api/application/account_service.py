@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import httpx
 
-    from aistudio_api.infrastructure.account.account_store import (
+    from aistudio_api.infrastructure.account.account_models import (
         AccountMeta,
         AccountPreset,
-        AccountStore,
     )
+    from aistudio_api.infrastructure.account.account_store import AccountStore
     from aistudio_api.infrastructure.gateway.session import GatewaySession
 
 from aistudio_api.infrastructure.utils.logger import get_logger
@@ -122,10 +122,14 @@ class AccountService:
         respect_backoff: bool = False,
     ) -> dict[str, object]:
         """调用 Google RotateCookies 刷新指定账号的滚动 Cookie，并同步更新同源子账号与内存会话。"""
-        from aistudio_api.infrastructure.account.cookie_parser import (
-            compute_session_anchor,
-            load_cookies_from_auth_file,
+        from aistudio_api.infrastructure.account.account_prober import (
             rotate_google_cookies,
+        )
+        from aistudio_api.infrastructure.account.cookie_codec import (
+            compute_session_anchor,
+        )
+        from aistudio_api.infrastructure.account.credential_cache import (
+            load_cookies_from_auth_file,
         )
 
         auth_path = self._store.get_auth_path(account_id)

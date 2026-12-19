@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { systemApi } from '@/api/system.ts'
 import { useToastStore } from '@/stores/toast.ts'
-import type { SystemConfig } from '@/types/system.ts'
+import type { SystemConfig, UpdateLoggingConfigResponse } from '@/types/system.ts'
 import ApiKeyManagerCard from '@/components/settings/ApiKeyManagerCard.vue'
 import LogConfigCard from '@/components/settings/LogConfigCard.vue'
 import VisualConfigEditor from '@/components/config/VisualConfigEditor.vue'
@@ -19,6 +19,7 @@ const toast = useToastStore()
 
 const config = ref<SystemConfig | null>(null)
 const loading = ref(false)
+const editorRef = ref<InstanceType<typeof VisualConfigEditor> | null>(null)
 
 async function loadConfig() {
   loading.value = true
@@ -30,6 +31,24 @@ async function loadConfig() {
   } finally {
     loading.value = false
   }
+}
+
+async function handleLogConfigSaved(res: UpdateLoggingConfigResponse) {
+  if (editorRef.value?.hasUnsavedChanges) {
+    if (config.value) {
+      config.value = {
+        ...config.value,
+        log_level: res.log_level,
+        dump_requests: res.dump_requests,
+        debug_env_active: res.debug_env_active,
+        dump_to_file: res.dump_to_file,
+        dump_dir: res.dump_dir,
+      }
+    }
+    toast.info('日志配置已生效；配置编辑器存在未保存修改，未自动覆盖 YAML（保存前请留意 logging 字段）')
+    return
+  }
+  await loadConfig()
 }
 
 onMounted(() => {
@@ -140,7 +159,7 @@ onMounted(() => {
     <LogConfigCard
       v-if="config"
       :initial-config="config"
-      @saved="loadConfig"
+      @saved="handleLogConfigSaved"
     />
     <!-- API Key Management Card -->
     <ApiKeyManagerCard />
@@ -148,6 +167,7 @@ onMounted(() => {
     <!-- Visual & YAML Model Config Editor -->
     <VisualConfigEditor
       v-if="config"
+      ref="editorRef"
       :initial-yaml="config.yaml_content"
       @saved="loadConfig"
     />

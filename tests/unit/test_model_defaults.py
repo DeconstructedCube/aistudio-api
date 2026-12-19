@@ -448,11 +448,10 @@ def test_partial_rotator_config_deep_merges_defaults_without_key_error(
 ):
     from unittest.mock import MagicMock
 
-    from aistudio_api.application.account_rotator import AccountRotator, AccountStats
-    from aistudio_api.infrastructure.account.account_store import (
-        AccountMeta,
-        AccountStore,
-    )
+    from aistudio_api.application.account_rotator import AccountRotator
+    from aistudio_api.application.rotator_stats import AccountStats
+    from aistudio_api.infrastructure.account.account_models import AccountMeta
+    from aistudio_api.infrastructure.account.account_store import AccountStore
     from aistudio_api.infrastructure.config import (
         get_configured_rotator_settings,
         invalidate_config_cache,

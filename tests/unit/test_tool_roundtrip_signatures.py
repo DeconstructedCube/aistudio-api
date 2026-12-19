@@ -20,7 +20,7 @@ from aistudio_api.infrastructure.gateway.client import AIStudioClient, PreparedR
 from aistudio_api.infrastructure.gateway.session import GatewaySession
 from aistudio_api.infrastructure.gateway.streaming import StreamingGateway
 from aistudio_api.infrastructure.gateway.wire_codec import encode_request_body
-from aistudio_api.infrastructure.gateway.wire_parser import parse_response_part
+from aistudio_api.infrastructure.gateway.wire_part_parser import parse_response_part
 from aistudio_api.infrastructure.gateway.wire_spec import PartIndex, TopLevelIndex
 
 CALL_SIGNATURE = base64.b64encode(b"provider-call-signature-fixture").decode("ascii")

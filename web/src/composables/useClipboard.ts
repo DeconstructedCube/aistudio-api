@@ -1,7 +1,5 @@
-import { ref } from 'vue'
+import { ref, onUnmounted } from 'vue'
 import { useToastStore } from '@/stores/toast.ts'
-
-let timer: ReturnType<typeof setTimeout> | undefined
 
 /**
  * 复制文本到剪贴板，并在 2 秒内记录“已复制”的键；
@@ -10,6 +8,11 @@ let timer: ReturnType<typeof setTimeout> | undefined
 export function useClipboard() {
   const toast = useToastStore()
   const copied = ref<string | number | null>(null)
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  onUnmounted(() => {
+    clearTimeout(timer)
+  })
 
   async function copy(text: string, key: string | number, message = '已复制到剪贴板') {
     try {

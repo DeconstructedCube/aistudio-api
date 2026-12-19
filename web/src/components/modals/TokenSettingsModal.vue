@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth.ts'
 import { useToastStore } from '@/stores/toast.ts'
+import { useConfirm } from '@/composables/useConfirm.ts'
 import Modal from '@/components/ui/Modal.vue'
 import Button from '@/components/ui/Button.vue'
 import { KeyRound, Trash2 } from 'lucide-vue-next'
@@ -16,6 +17,7 @@ const emit = defineEmits<{
 
 const authStore = useAuthStore()
 const toast = useToastStore()
+const { confirm } = useConfirm()
 
 const inputToken = ref(authStore.token)
 
@@ -34,8 +36,15 @@ function handleSave() {
   emit('update:modelValue', false)
 }
 
-function handleClearCache() {
-  if (confirm('确定要清除本地保存的 Token 和缓存吗？')) {
+async function handleClearCache() {
+  if (
+    await confirm({
+      title: '清除本地缓存',
+      message: '确定要清除本地保存的 Token 和缓存吗？',
+      confirmText: '确认清除',
+      variant: 'danger',
+    })
+  ) {
     authStore.logout()
     inputToken.value = ''
     toast.info('本地缓存已清除')

@@ -8,14 +8,18 @@ from aistudio_api.infrastructure.gateway.auxiliary_parser import (
     coerce_int as _coerce_int,
 )
 from aistudio_api.infrastructure.gateway.wire_parser import (
+    _iter_response_chunks,
+    parse_response_chunk,
+    parse_text_output,
+)
+from aistudio_api.infrastructure.gateway.wire_part_parser import parse_response_part
+from aistudio_api.infrastructure.gateway.wire_usage_parser import (
+    parse_chunk_usage,
+    parse_usage_metadata,
+)
+from aistudio_api.infrastructure.gateway.wire_value_decoder import (
     _decode_wire_struct,
     _decode_wire_value,
-    _iter_response_chunks,
-    parse_chunk_usage,
-    parse_response_chunk,
-    parse_response_part,
-    parse_text_output,
-    parse_usage_metadata,
 )
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -175,7 +179,7 @@ def test_parse_image_output_keeps_only_final_images_in_images_field():
 
 
 def test_decode_wire_struct_with_three_element_array():
-    from aistudio_api.infrastructure.gateway.wire_parser import (
+    from aistudio_api.infrastructure.gateway.wire_value_decoder import (
         _decode_wire_struct,
     )
 
@@ -209,7 +213,7 @@ def test_decode_wire_value_booleans_and_numbers():
 
 
 def test_decode_wire_list_single_string_preserves_array():
-    from aistudio_api.infrastructure.gateway.wire_parser import (
+    from aistudio_api.infrastructure.gateway.wire_value_decoder import (
         _decode_wire_struct,
     )
 
@@ -232,7 +236,7 @@ def test_decode_wire_list_single_string_preserves_array():
 
 
 def test_decode_wire_list_single_struct_preserves_array():
-    from aistudio_api.infrastructure.gateway.wire_parser import (
+    from aistudio_api.infrastructure.gateway.wire_value_decoder import (
         _decode_wire_struct,
     )
 
@@ -277,7 +281,7 @@ def test_decode_wire_list_single_struct_preserves_array():
 
 
 def test_decode_wire_list_empty_list_returns_list_not_dict():
-    from aistudio_api.infrastructure.gateway.wire_parser import (
+    from aistudio_api.infrastructure.gateway.wire_value_decoder import (
         _decode_wire_struct,
     )
 

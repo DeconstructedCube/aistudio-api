@@ -8,9 +8,9 @@ from collections.abc import Generator
 
 from aistudio_api.infrastructure.gateway.wire_parser import (
     WIRE_RESPONSE_ID_INDEX,
-    parse_chunk_usage,
     parse_response_chunk,
 )
+from aistudio_api.infrastructure.gateway.wire_usage_parser import parse_chunk_usage
 
 XSSI_PREFIX = ")]}'"
 

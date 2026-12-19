@@ -116,8 +116,12 @@ async def test_model_discovery_falls_back_to_auth_file_cookies(tmp_path, monkeyp
         }
     ]
     service._fetch_via_http = AsyncMock(return_value=fake_http_models)
+    service._fetch_quota_models_via_http = AsyncMock(return_value={})
 
-    models = await service.get_models(session=mock_session, force_refresh=True)
+    try:
+        models = await service.get_models(session=mock_session, force_refresh=True)
+    finally:
+        await service.close()
     assert models == fake_http_models
     assert service._fetch_via_http.called
     call_cookies, call_auth_user = service._fetch_via_http.call_args[0]

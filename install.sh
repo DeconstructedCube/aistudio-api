@@ -28,10 +28,18 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --port)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "错误: --port 需要指定端口号" >&2
+        exit 1
+      fi
       PORT="$2"
       shift 2
       ;;
     --proxy)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "错误: --proxy 需要指定代理地址" >&2
+        exit 1
+      fi
       PROXY_ARG=(--proxy "$2")
       shift 2
       ;;

@@ -5,10 +5,10 @@ from aistudio_api.infrastructure.gateway.stream_parser import (
     IncrementalJSONStreamParser,
 )
 from aistudio_api.infrastructure.gateway.wire_parser import (
-    parse_chunk_usage,
     parse_response_chunk,
     parse_text_output,
 )
+from aistudio_api.infrastructure.gateway.wire_usage_parser import parse_chunk_usage
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 

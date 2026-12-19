@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from aistudio_api.application.account_rotator import AccountStats
+from aistudio_api.application.rotator_stats import AccountStats
 from aistudio_api.infrastructure.gateway.model_discovery import ModelDiscoveryService
 
 

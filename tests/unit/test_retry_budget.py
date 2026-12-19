@@ -23,7 +23,7 @@ from aistudio_api.domain.errors import (
     TransportError,
 )
 from aistudio_api.domain.models import Candidate, ModelOutput
-from aistudio_api.infrastructure.account.account_store import AccountMeta
+from aistudio_api.infrastructure.account.account_models import AccountMeta
 from aistudio_api.infrastructure.gateway.client import AIStudioClient, PreparedRequest
 from aistudio_api.infrastructure.gateway.session import SessionContext
 
@@ -520,7 +520,7 @@ async def test_ensure_active_account_http_exception_not_converted_to_500(
 async def test_transient_503_counts_toward_account_daily_usage_on_retry(
     request_runtime, monkeypatch, tmp_path
 ):
-    from aistudio_api.application.account_rotator import AccountStats
+    from aistudio_api.application.rotator_stats import AccountStats
 
     stats = AccountStats(account_id="acc_503")
     acc_meta = AccountMeta(

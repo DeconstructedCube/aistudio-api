@@ -65,7 +65,7 @@ flowchart TD
         end
         subgraph AccountSub ["账号凭据与持久化 (account/)"]
             AccountStore["account_store.py<br/>原子紧凑 JSON 文件凭据库"]
-            CookieParser["cookie_parser.py<br/>Cookie 解析、SAPISIDHASH 计算与探活"]
+            CookieParser["account/*<br/>Cookie 编解码、凭据缓存与探活"]
         end
     end
 
@@ -138,7 +138,7 @@ flowchart TD
   - `model_defaults.py`：模型默认规则解析与 mtime 驱动的内存缓存。
 - **账号与持久化子系统 (`account/`)**：
   - `account_store.py`：账号凭据持久化存储（通过临时文件原子替换保障并发安全）。
-  - `cookie_parser.py`：Cookie 格式解析、精简过滤、`auth.json`/`meta.json` 读取、`SAPISIDHASH` 鉴权头计算与多子账号递归探测。
+  - `benefit_tier.py`、`cookie_codec.py`、`credential_cache.py`、`account_prober.py`：订阅层级解析、Cookie 格式编解码、线程安全凭据缓存与多子账号递归探测。
 ## 3. 请求生命周期与执行时序
 
 从客户端请求到获取流式响应的端到端调用时序：

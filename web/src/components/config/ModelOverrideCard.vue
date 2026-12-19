@@ -139,7 +139,7 @@ function updateModelField<K extends keyof ModelOverrideItem>(
             </span>
             <span
               v-if="override.is_image_model"
-              class="px-2 py-0.2 text-[10px] font-semibold rounded-full bg-purple-100 text-purple-800"
+              class="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-purple-100 text-purple-800"
             >
               生图模型
             </span>

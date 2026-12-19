@@ -44,7 +44,7 @@ bash start.sh
 
 - 前端位于 `web/` 目录，基于 Vite + Vue 3 + TypeScript + Tailwind CSS。
 - 依赖管理与构建使用 `bun`（`bun run dev`、`bun run build`、`bun run lint`、`bun run type-check`）。
-- 生产构建产物直接输出至 `src/aistudio_api/static/`，由 FastAPI 静态托管。
+- 生产构建产物输出至 `src/aistudio_api/static/`，由 FastAPI 托管（`Dockerfile` 内已集成 Bun 多阶段构建）。
 
 ### 2.3 常见排错
 
@@ -216,14 +216,14 @@ aistudio-api/
 │   │   ├── errors.py              # 业务异常定义 (AuthError, UsageLimitExceeded, TransportError 等)
 │   │   └── models.py              # 领域数据结构 (Candidate, ModelOutput 等)
 │   ├── infrastructure/            # 基础设施层
-│   │   ├── account/               # Cookie 解析、SAPISIDHASH 计算与凭据存储 (account_store, cookie_parser)
+│   │   ├── account/               # 订阅层级、Cookie 编解码、凭据缓存、探活与存储 (account_store, benefit_tier, cookie_codec, credential_cache, account_prober, cookie_sync, preset_store)
 │   │   ├── config/                # YAML 配置持久化与模型规则解析 (yaml_store, model_rules)
 │   │   ├── utils/                 # 原子写入、公共工具与日志/转储控制 (common, logger)
 │   │   ├── waa/                   # 本地 WAA IPC 证明客户端 (signer) 与子进程生命周期管理 (daemon)
 │   │   └── gateway/               # 会话管理 (session)、请求头大小写合并 (headers)、IPC/HTTP2 传输层 (transport)、模型发现与默认规则 (model_discovery, model_defaults)、辅助解析与续写 (auxiliary_parser, continuation, interactions_rpc, media_audio, schema_encoder)、Wire 编解码与流式管道 (wire_spec, wire_types, wire_codec, wire_parser, stream_parser, streaming)
 ├── waa-signer/                    # 本地 Go WAA IPC 签名器 (SpiderMonkey 159 + Firefox 159 DOM)
 │   ├── build.sh / build.bat / build.ps1 # 跨平台一键自动下载依赖与静态构建/测试脚本
-│   ├── cmd/waa-signer/            # stdio NDJSON IPC 入口 (main.go, handlers.go, pool.go: health, proof.mint, rpc.send, rpc.cancel, shutdown)
+│   ├── cmd/waa-signer/            # stdio NDJSON IPC 入口 (main.go, ipc.go, rpc_handlers.go, prompts_headers.go, cookie_match.go, pool.go: health, proof.mint, rpc.send, rpc.cancel, shutdown)
 │   └── internal/                  # WAA 解释器、SpiderMonkey CGO 绑定与 uTLS 网络栈
 ├── install.sh / start.sh          # Unix (Termux / Linux / macOS) 统一安装编译与启动入口
 ├── install.bat / start.bat        # Windows 统一安装编译与启动入口

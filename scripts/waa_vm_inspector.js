@@ -18,24 +18,42 @@ const crypto = require("crypto");
 // ---------------------------------------------------------------------------
 // 1. Dependency Resolution
 // ---------------------------------------------------------------------------
+function findBunCachedModule(pkgName) {
+  const os = require("os");
+  const cacheDir = path.join(os.homedir(), ".bun", "install", "cache");
+  if (!fs.existsSync(cacheDir)) return null;
+  const scoped = pkgName.startsWith("@") ? pkgName.replace("/", path.sep) : pkgName;
+  const prefix = scoped.split(path.sep);
+  const parentDir = prefix.length > 1 ? path.join(cacheDir, prefix[0]) : cacheDir;
+  const baseName = prefix[prefix.length - 1];
+  if (!fs.existsSync(parentDir)) return null;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(parentDir).filter((name) => name.startsWith(`${baseName}@`)).sort().reverse();
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    const candidate = path.join(parentDir, entry, "lib", "index.js");
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 function resolveBabel() {
-  const tryParser = [
-    "@babel/parser",
-    "/data/data/com.termux/files/home/.bun/install/cache/@babel/parser@8.1.0@@@1/lib/index.js",
-  ];
-  let parser = null, generator = null;
-  for (const p of tryParser) {
-    try { parser = require(p); break; } catch {}
-  }
-  const tryGen = [
-    "@babel/generator",
-    "/data/data/com.termux/files/home/.bun/install/cache/@babel/generator@8.1.0@@@1/lib/index.js",
-  ];
-  for (const p of tryGen) {
-    try { const g = require(p); generator = g.default || g; break; } catch {}
-  }
+  const tryLoad = (pkgName) => {
+    try { return require(pkgName); } catch {}
+    const cached = findBunCachedModule(pkgName);
+    if (cached) {
+      try { return require(cached); } catch {}
+    }
+    return null;
+  };
+  const parser = tryLoad("@babel/parser");
+  const genMod = tryLoad("@babel/generator");
+  const generator = genMod ? (genMod.default || genMod) : null;
   if (!parser || !generator) {
-    console.error("Error: Failed to resolve @babel/parser or @babel/generator.");
+    console.error("Error: Failed to resolve @babel/parser or @babel/generator. Run `bun add -d @babel/parser @babel/generator` or ensure they are in node_modules.");
     process.exit(1);
   }
   return { parser, generator };
