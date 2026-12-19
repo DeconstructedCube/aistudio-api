@@ -203,7 +203,7 @@ This service does not store your Google account password. It uses standard web s
 | **Provider / Model Type** | **Google Gemini** | Do NOT select OpenAI or custom OpenAI formats |
 | **API Base URL** | `http://localhost:8080` | If the client mandates a version prefix, enter `http://localhost:8080/v1beta` |
 | **API Key** | Any string (e.g. `aistudio-api`) | If `api_keys` is not set in `config.yaml`, any non-empty string works; otherwise enter your configured key |
-| **Supported Models** | `gemini-3.7-flash`<br/>`gemini-3.8-flash`<br/>`gemini-4-hydrogen`<br/>`gemini-4-neon`<br/>`gemini-3.1-flash-image` | Supports all active models discovered dynamically from Google AI Studio |
+| **Supported Models** | `gemini-3.7-flash`<br/>`gemini-3.8-flash`<br/>`gemini-helium`<br/>`gemini-4-hydrogen`<br/>`gemini-4-neon`<br/>`gemini-3.1-flash-image` | Supports all active models discovered dynamically from Google AI Studio |
 
 ## Configuration & Environment Variables
 

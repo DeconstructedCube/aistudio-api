@@ -33,6 +33,11 @@ MODEL_CAPABILITY_NAMES: dict[int, str] = {
 # 本地保底默认模型列表（当网络未就绪或未配置账号时使用）
 _FALLBACK_MODELS: list[dict[str, object]] = [
     {
+        "id": "gemini-helium",
+        "displayName": "Gemini Helium",
+        "description": "Gemini Helium high-efficiency flagship model",
+    },
+    {
         "id": "gemini-4-hydrogen",
         "displayName": "Gemini 4 Hydrogen",
         "description": "Gemini 4 Hydrogen flagship model",

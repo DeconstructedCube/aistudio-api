@@ -281,9 +281,10 @@ async def test_pro_account_bundle_and_cookie_import_preserves_pro_tier(
     )
     assert updated.tier == "Ultra"
 
-    # 5. Fallback models include gemini-4-hydrogen & gemini-decision-2, and omit retired gemini-4-argon
+    # 5. Fallback models include gemini-helium, gemini-4-hydrogen & gemini-decision-2, and omit retired gemini-4-argon
     fallback = await model_discovery.get_models(force_refresh=True)
     fallback_ids = {m.get("id") for m in fallback}
+    assert "gemini-helium" in fallback_ids
     assert "gemini-4-hydrogen" in fallback_ids
     assert "gemini-decision-2" in fallback_ids
     assert "gemini-4-argon" not in fallback_ids

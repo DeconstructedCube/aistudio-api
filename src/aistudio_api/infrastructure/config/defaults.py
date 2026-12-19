@@ -13,7 +13,10 @@ _cached_defaults: dict[str, object] | None = None
 
 def _minimal_fallback_config() -> dict[str, object]:
     ultra_tier_quotas: dict[str, object] = {
-        "hydrogen_models": {"match": {"contains": ["hydrogen"]}, "daily_limit": 200},
+        "hydrogen_models": {
+            "match": {"contains": ["hydrogen", "helium"]},
+            "daily_limit": 200,
+        },
         "neon_models": {"match": {"contains": ["neon"]}, "daily_limit": 200},
         "carbon_models": {"match": {"contains": ["carbon"]}, "daily_limit": 200},
         "image_models": {

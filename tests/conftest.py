@@ -77,7 +77,7 @@ tier_quotas:
   Free:
     hydrogen_models:
       match:
-        contains: ["hydrogen"]
+        contains: ["hydrogen", "helium"]
       daily_limit: 50
       daily_token_limit: 10000000
     flash_models:
@@ -97,7 +97,7 @@ tier_quotas:
   Plus:
     hydrogen_models:
       match:
-        contains: ["hydrogen"]
+        contains: ["hydrogen", "helium"]
       daily_limit: 50
       daily_token_limit: 10000000
     flash_models:
@@ -117,7 +117,7 @@ tier_quotas:
   Pro:
     hydrogen_models:
       match:
-        contains: ["hydrogen"]
+        contains: ["hydrogen", "helium"]
       daily_limit: 100
       daily_token_limit: 25000000
     neon_models:
@@ -147,7 +147,7 @@ tier_quotas:
   Ultra:
     hydrogen_models:
       match:
-        contains: ["hydrogen"]
+        contains: ["hydrogen", "helium"]
       daily_limit: 200
     neon_models:
       match:
@@ -181,7 +181,7 @@ tier_quotas:
   Ultra_20X:
     hydrogen_models:
       match:
-        contains: ["hydrogen"]
+        contains: ["hydrogen", "helium"]
       daily_limit: 200
     neon_models:
       match:
