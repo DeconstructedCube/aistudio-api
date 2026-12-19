@@ -223,10 +223,10 @@ function c2_cipher(keyArr, word0, word1, rounds = 15, roundConst = 739) {
 | **`input` 事件校验**<br/>`focusin` 延迟差 | `bit=100542`<br/>`bit=138592` | 检查 `"inputType" in event` 且 `inputType === "insertText" \|\| "insertCompositionText"`，并计算 `input.timeStamp - focusin.timeStamp` 写入 `Tag 250.15`。 | `runtime.go` 调用 `textarea.focus()` 记录聚焦时间后派发 `new InputEvent('input', { inputType: 'insertText' })`，完整覆盖聚焦到输入延迟与前置按键关联。 |
 | **Tag `105` (`0x69`)**<br/>WebDriver 探针 | `bit=25544` | 读取 `document.$cdc_asdjflasutopfhvcZLmcfl_` 与 `document.$wdc_`，计算 `Lookup3(salt + cdc + wdc)[2]`。 | 检测 ChromeDriver / Selenium / WebDriver 注入痕迹（`waa-signer` 中均为 `undefined`）。 |
 | **Tag `174` (`0xAE`)**<br/>URL 正则类型转换 | `bit=115346` | 执行 `document.URL.match(/[aoctlus.megdi]{19}/) - 1`。 | `"aistudio.google.com"` 匹配时 `["aistudio.google.com"] - 1` 为 `NaN`（`PACK_UINT8` 写入 `0x00`）；不匹配时 `null - 1` 为 `-1`（写入 `0xFF`）。`host.go` 严格绑定域名。 |
-| **Tag `170` (`0xAA`)**<br/>JS 引擎语法错误指纹 | `bit=30678` | 故意 `eval("x='")` 等多段非法 JS 语法，捕获 `err.message` 构造 `"0\|0\|0\|0\|0\|0\|"` 并计算 Lookup3。 | `waa-signer` 直接内嵌真实 SpiderMonkey 152 C++ 引擎，报错消息与 Firefox 152 原生完全一致。 |
+| **Tag `170` (`0xAA`)**<br/>JS 引擎语法错误指纹 | `bit=30678` | 故意 `eval("x='")` 等多段非法 JS 语法，捕获 `err.message` 构造 `"0\|0\|0\|0\|0\|0\|"` 并计算 Lookup3。 | `waa-signer` 直接内嵌真实 SpiderMonkey 159 C++ 引擎，报错消息与 Firefox 159 原生完全一致。 |
 | **Tag `250.47`**<br/>CSS 断词排版高度 | `bit=130416` | 创建隐藏 `div`（`font: 16px/20px monospace; width: 5ch; hyphens: auto; lang: en-US`），测量子元素 `offsetHeight`。 | `dom.js` 的 `layoutHeight` 解析 `width: Nch` 与 `hyphens: auto` 估算折行行数与高度差，避免返回 `0` 或恒定单行高度。 |
 | **Tag `235` (`0xEB`)**<br/>`IntersectionObserver` | `bit=13004` | 创建 `new IntersectionObserver(cb, {threshold: "1.00", trackVisibility: true, delay: 100})`，记录 `isIntersecting` 与 `isVisible`。 | `dom.js` 的 `layoutRect` 为已挂载非隐藏元素返回非零视口内几何矩形，使 `IntersectionObserver` 汇报 `isIntersecting = true` 并解锁 `key=7`。 |
-| **Tag `232` & `233`**<br/>WebIDL 原型链抽样 | `bit=29284`<br/>`bit=4052` | 随机抽样 `window` 构造器及 9 个固定接口（`ReadableStream`, `BeforeUnloadEvent`, `ElementInternals`, `SVGAnimatedAngle`）的 `prototype` 属性表并计算 Lookup3。 | `waa-signer` 通过 `firefox152.json.gz` 形状表与 `smhost.js` `orderKeys` 1:1 还原 Firefox 152 原型链与 `iframe` 懒加载全局属性顺序。 |
+| **Tag `232` & `233`**<br/>WebIDL 原型链抽样 | `bit=29284`<br/>`bit=4052` | 随机抽样 `window` 构造器及 9 个固定接口（`ReadableStream`, `BeforeUnloadEvent`, `ElementInternals`, `SVGAnimatedAngle`）的 `prototype` 属性表并计算 Lookup3。 | `waa-signer` 通过 `firefox159.json.gz` 形状表与 `smhost.js` `orderKeys` 1:1 还原 Firefox 159 原型链与 `iframe` 懒加载全局属性顺序。 |
 ---
 
 ## 7. `!proof` 报文格式与完整 TLV 字典

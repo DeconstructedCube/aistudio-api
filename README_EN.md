@@ -47,15 +47,15 @@
 
 | Feature | Description |
 |---|---|
-| **Gemini API Compatibility** | Supports `/v1beta/...` endpoints including Thinking, multimodal inputs, function calling, image generation, TTS audio synthesis, and video generation |
+| **Gemini API Compatibility** | Supports both `/v1beta/...` and `/v1/...` endpoints including Thinking, multimodal inputs, function calling, `countTokens`, `decisions`, `interactions`, `cachedContents`, `:predict` / `:predictLongRunning` + `/operations`, Gemini Live WebSocket (`BidiGenerateContent`), image generation, TTS audio synthesis, and video generation |
 | **Dynamic Model Discovery** | Automatically synchronizes and discovers available models from upstream Google AI Studio |
 | **Multi-Account Rotation** | Manages multiple accounts with automatic failover, per-model 429 cooldown isolation, Pacific midnight reset, paid-tier preemption, and 7-minute periodic Cookie rotation (`RotateCookies`) |
 | **Runtime State Persistence** | Model usage statistics (`stats.json`) and account 429 cooldown & quota status (`rotator_state.json`) are automatically persisted to disk across restarts |
 | **Downstream Parameter Fault Tolerance** | `drop_unsupported_params` automatically drops unsupported safety categories (e.g. `HARM_CATEGORY_CIVIC_INTEGRITY`) and tools to prevent 400 errors |
 | **Multi-Account Probing** | Extracts and verifies sub-accounts (`u/0`, `u/1`...) automatically when importing a multi-session Cookie |
 | **Built-in Tools** | Supports official tools such as Google Search, Google Maps, URL Context, and Code Execution sandbox |
-| **Local WAA IPC Signing** | Browserless architecture powered by local Go `waa-signer` (SpiderMonkey 152) over multiplexed stdio NDJSON IPC, aligned with Firefox 152 User-Agent/headers and 5-stage 403 recovery |
-| **Web Management Console** | Built-in web dashboard for account management (groups, presets, text/JSON bundle imports), live request metrics, logging/dump controls, and `config.yaml` hot reloading |
+| **Local WAA IPC Signing** | Browserless architecture powered by local Go `waa-signer` (SpiderMonkey 159) over multiplexed stdio NDJSON IPC with `rpc.send` protected uTLS forwarding, aligned with Firefox 159 User-Agent/TLS fingerprint and 5-stage 403 recovery |
+| **Web Management Console** | Built-in web dashboard for metrics, account management (groups, presets, text/JSON bundle imports), call logs (`/logs`), logging/dump controls, and `config.yaml` hot reloading |
 > [!NOTE]
 > **Memory Footprint**: Operating completely browserless, resident memory is only ~35 - 50 MB with sub-second cold start, running smoothly even on lightweight mobile Termux environments or entry-level servers.
 ## Architecture & Documentation
@@ -219,13 +219,16 @@ Open `http://localhost:8080` in your browser to access the Web Console.
 | `AISTUDIO_ACCOUNTS_DIR` | string | `data/accounts` | Directory for storing account credentials |
 | `AISTUDIO_STATS_FILE` | string | `data/stats.json` | Persistent storage file for model usage metrics |
 | `AISTUDIO_ROTATOR_STATE_FILE` | string | `data/rotator_state.json` | Persistent storage file for account 429 cooldowns and dispatch states |
+| `AISTUDIO_CALL_HISTORY_FILE` | string | `data/call_history.jsonl` | Persistent storage file for API call records (`/api/call-records`) |
 | `AISTUDIO_CONFIG_FILE` | string | `config.yaml` | Path to model rules and default tools configuration YAML |
 | `AISTUDIO_PERSIST_STATS` | bool | `true` | Persist request and token usage metrics across service restarts |
 | `AISTUDIO_PERSIST_ROTATOR` | bool | `true` | Persist account 429 rate limit dates & cooldowns across restarts |
 | `AISTUDIO_DEFAULT_TEXT_MODEL` | string | `gemini-3.7-flash` | Default text model |
 | `AISTUDIO_TIMEZONE` | string | Auto | Wire protocol timezone (`America/Los_Angeles` by default) |
-| `AISTUDIO_DUMP_REQUESTS` | bool | `false` | Dump API request/response exchanges to console logs (enabled via `DEBUG=1`) |
-| `AISTUDIO_DUMP_FILE` | bool | `false` | Dump request/response exchanges to individual disk files |
+| `AISTUDIO_LOCALE` | string | `en-US` | Browser profile locale (also reads `WAA_LOCALE`) |
+| `AISTUDIO_DISABLE_IPC_TRANSPORT` | bool | `false` | Disable `waa-signer` `rpc.send` transport and force pooled Python `httpx` HTTP/2 |
+| `AISTUDIO_DUMP_REQUESTS` | bool | `false` | Dump API request/response exchanges to console logs (also reads `DEBUG=1` / `AISTUDIO_DEBUG=1`) |
+| `AISTUDIO_DUMP_FILE` | bool | `false` | Dump request/response exchanges to individual disk files (also reads `AISTUDIO_DUMP_TO_FILE`) |
 | `AISTUDIO_DUMP_DIR` | string | `dumps/` | Target directory for dumped exchange files |
 
 ---
@@ -377,6 +380,7 @@ The service includes a built-in static Web Console served at `http://localhost:8
 
 - **Dashboard**: Real-time view of service health, per-model request stats, success rates, and rate-limit cooldown status.
 - **Accounts**: Import Cookie credentials (single text or bundle files), auto-probe multiple accounts, organize groups and one-click presets, switch the active account, or reset rate limits.
+- **Call Logs (`/logs`)**: Browse recent API call records with status, TTFT/duration, and 429 cooldown details, filterable by status, model, account, or keyword.
 - **Settings**: Online editor for `config.yaml` with instant hot-reloading, local WAA IPC signer status, API key management, and dynamic log/dump settings.
 - **Access Control**: Enable authentication by setting `AISTUDIO_WEB_PASSWORD`.
 
@@ -414,7 +418,7 @@ bash waa-signer/build.sh --test
 
 During reverse engineering, attestation protocol analysis, and gateway implementation, this project referenced and built upon the following open-source projects and community works:
 
-- **[Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API)**: Provided the embedded SpiderMonkey 152 runtime and Firefox 152 DOM / WebIDL host environment implementation, along with the uTLS transport stack design. The standalone `waa-signer` module is extracted and adapted from its core logic.
+- **[Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API)**: Provided the embedded SpiderMonkey 159 runtime and Firefox 159 DOM / WebIDL host environment implementation, along with the uTLS transport stack design. The standalone `waa-signer` module is extracted and adapted from its core logic.
 - **[Lianues/aistudio-pg-bridge](https://github.com/Lianues/aistudio-pg-bridge)**: Pioneered the lightweight browserless WAA proof signing service concept and established the `/v1/proof/mint` API interface specification.
 - **[spinsnow](https://waa.spinsnow.fun)**: Provided a public, stable Node.js VM WAA attestation relay service.
 - **[Camoufox](https://github.com/daijro/camoufox)** & **[go-browserforge](https://github.com/brainplusplus/go-browserforge)**: Provided real-world browser fingerprint datasets and anti-fingerprinting generation algorithms.

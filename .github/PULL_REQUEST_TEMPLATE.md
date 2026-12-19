@@ -18,8 +18,9 @@ Closes #
 
 请勾选已执行并通过的本地校验：
 
-- [ ] 后端规范检查：`uv run ruff check .` 通过（0 error）
-- [ ] 后端静态类型检查：`uv run pyright` 通过（0 error, 0 warning）
+- [ ] 后端规范与格式检查：`uv run ruff check . && uv run ruff format --check .` 通过（0 error）
+- [ ] 后端静态类型检查：`uv tool run pyright src tests` 通过（0 error）
 - [ ] 后端单元测试：`uv run pytest` 全量通过
-- [ ] 前端类型与规范检查（若修改了 `web/`）：`bun run type-check && bun run lint`
+- [ ] Go WAA 签名器测试（若修改了 `waa-signer/`）：`bash waa-signer/build.sh --test` 全量通过
+- [ ] 前端类型、规范与构建检查（若修改了 `web/`）：`cd web && bun run type-check && bun run lint && bun run build`
 - [ ] 实际网络请求与行为已验证，未引入未预期的破坏性变更

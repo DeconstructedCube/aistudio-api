@@ -47,15 +47,15 @@
 
 | 功能模块 | 说明 |
 |---|---|
-| **Gemini 协议兼容** | 支持 `/v1beta/...` 接口规范，包括 Thinking 思维链、多模态、Function Calling 工具调用、图片生成、TTS 语音合成及视频生成 |
+| **Gemini 协议兼容** | 同时支持 `/v1beta/...` 与 `/v1/...` 接口规范，包括 Thinking 思维链、多模态、Function Calling、`countTokens`、`decisions`、`interactions`、`cachedContents`、`:predict` / `:predictLongRunning` + `/operations`、Gemini Live WebSocket (`BidiGenerateContent`)、图片生成、TTS 语音合成及视频生成 |
 | **动态模型发现** | 自动向上游同步可用模型列表，支持 `gemini-3.7-flash`、`gemini-3.8-flash` 等最新模型 |
 | **多账号自动轮换** | 支持多账号管理与故障自动切换，按模型独立记录 429 冷却，每日美西午夜自动重置；支持付费模型按订阅等级抢切与 7 分钟周期 Cookie 自动轮换续期 |
 | **运行状态持久化** | 模型调用量、Token 消耗统计 (`stats.json`) 以及账号 429 限额与冷却状态 (`rotator_state.json`) 自动落盘，容器/服务重启不丢失状态 |
 | **下游参数容错与丢弃** | 支持配置 `drop_unsupported_params` 自动过滤下游传入的非标准安全分类（如 `HARM_CATEGORY_CIVIC_INTEGRITY`）与不兼容工具，避免 400 阻断 |
 | **批量子账号探活** | 导入单个包含多个 Google 身份的 Cookie 后，自动探测子账号（`u/0`, `u/1`...）并分别建档 |
 | **内置搜索与工具** | 支持 Google Search 联网搜索、Google Maps、代码执行沙箱、URL 上下文提取等官方扩展能力 |
-| **本地 WAA 签名与特征对齐** | 脱离重型浏览器，通过本地 Go 进程 (SpiderMonkey 152) 经 `stdin`/`stdout` 多路复用 IPC 生成证明，严格对齐 Firefox 152 User-Agent 与请求头特征，并支持 5 级 403 自愈重试 |
-| **Web 管理面板** | 提供 Web 管理控制台，支持账号分组与预设方案、文本/JSON 批量导入、调用量监控、日志转储控制及在线热重载 `config.yaml` |
+| **本地 WAA 签名与特征对齐** | 脱离重型浏览器，通过本地 Go 进程 (SpiderMonkey 159) 经 `stdin`/`stdout` 多路复用 IPC 生成证明并支持 `rpc.send` 受保护 uTLS 代发，严格对齐 Firefox 159 User-Agent/TLS 指纹与请求头特征，并支持 5 级 403 自愈重试 |
+| **Web 管理面板** | 提供 Web 管理控制台，支持仪表盘、账号分组与预设方案、文本/JSON 批量导入、调用记录 (`CallLogsView` / `/logs`)、日志转储控制及在线热重载 `config.yaml` |
 > [!NOTE]
 > **内存占用参考**：脱离重型浏览器后，服务常驻物理内存仅约 35 - 50 MB，冷启动毫秒级，即使在入门级 Android 手机（Termux）或轻量服务器上亦可稳定高效常驻。
 ## 技术架构与文档
@@ -220,13 +220,16 @@ docker compose up -d
 | `AISTUDIO_ACCOUNTS_DIR` | string | `data/accounts` | 账号持久化凭据目录 |
 | `AISTUDIO_STATS_FILE` | string | `data/stats.json` | 模型调用与 Token 使用量统计持久化文件 |
 | `AISTUDIO_ROTATOR_STATE_FILE` | string | `data/rotator_state.json` | 账号调度与 429 冷却状态持久化文件 |
+| `AISTUDIO_CALL_HISTORY_FILE` | string | `data/call_history.jsonl` | API 调用记录持久化文件（供 `/api/call-records` 查询） |
 | `AISTUDIO_CONFIG_FILE` | string | `config.yaml` | 模型规则与默认工具配置文件路径 |
 | `AISTUDIO_PERSIST_STATS` | bool | `true` | 是否持久化模型调用与 Token 统计（1=开启，0=关闭） |
 | `AISTUDIO_PERSIST_ROTATOR` | bool | `true` | 是否持久化账号 429 冷却与调度状态（1=开启，0=关闭） |
 | `AISTUDIO_DEFAULT_TEXT_MODEL` | string | `gemini-3.7-flash` | 默认文本模型 |
 | `AISTUDIO_TIMEZONE` | string | 自动探测 | Wire 协议交互时区（默认 `America/Los_Angeles`） |
-| `AISTUDIO_DUMP_REQUESTS` | bool | `false` | 是否在终端转储每次 API 交互报文详情（支持 `DEBUG=1` 触发） |
-| `AISTUDIO_DUMP_FILE` | bool | `false` | 是否将请求与响应报文详情落盘保存 |
+| `AISTUDIO_LOCALE` | string | `en-US` | 浏览器环境语言（亦兼容 `WAA_LOCALE`） |
+| `AISTUDIO_DISABLE_IPC_TRANSPORT` | bool | `false` | 设非空时禁用 `waa-signer` 的 `rpc.send` 代发，强制走 Python `httpx` HTTP/2 连接池 |
+| `AISTUDIO_DUMP_REQUESTS` | bool | `false` | 是否在终端转储每次 API 交互报文详情（亦兼容 `DEBUG=1` / `AISTUDIO_DEBUG=1`） |
+| `AISTUDIO_DUMP_FILE` | bool | `false` | 是否将请求与响应报文详情落盘保存（亦兼容 `AISTUDIO_DUMP_TO_FILE`） |
 | `AISTUDIO_DUMP_DIR` | string | `dumps/` | 报文转储保存目录 |
 ---
 
@@ -377,6 +380,7 @@ if response.function_calls:
 
 - **仪表盘 (Dashboard)**：实时展示服务健康状况、各模型请求量、成功率及 429 冷却指标。
 - **账号管理 (Accounts)**：支持 Cookie 单条与凭据包批量导入、自动探测多账号、业务分组与预设方案一键切换、手动切换活跃账号或重置冷却状态。
+- **调用记录 (Logs / `/logs`)**：展示最近 API 调用明细、状态、首字耗时与 429 冷却原因，支持按状态/模型/账号/关键字筛选与清空。
 - **系统设置 (Settings)**：在线编辑与热重载 `config.yaml`、查看本地 WAA IPC 引擎状态、管理 API Key 以及动态调整日志级别与请求转储开关。
 - **访问鉴权**：设置环境变量 `AISTUDIO_WEB_PASSWORD` 后自动开启登录鉴权守卫。
 
@@ -415,7 +419,7 @@ bash waa-signer/build.sh --test
 
 本项目在逆向工程、签名算法与协议实现过程中，参考并借鉴了以下优秀的开源项目与社区成果，在此致以诚挚的感谢：
 
-- **[Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API)**：提供了嵌入式 SpiderMonkey 152 运行时与 Firefox 152 DOM / WebIDL 宿主现场实现，以及基于 uTLS 的网络栈设计，`waa-signer` 服务基于其核心逻辑适配抽离。
+- **[Mag1cFall/AIStudio2API](https://github.com/Mag1cFall/AIStudio2API)**：提供了嵌入式 SpiderMonkey 159 运行时与 Firefox 159 DOM / WebIDL 宿主现场实现，以及基于 uTLS 的网络栈设计，`waa-signer` 服务基于其核心逻辑适配抽离。
 - **[Lianues/aistudio-pg-bridge](https://github.com/Lianues/aistudio-pg-bridge)**：开创了脱离本地浏览器的轻量化 WAA 证明签名服务思路，并确立了 `/v1/proof/mint` 接口规范。
 - **[spinsnow](https://waa.spinsnow.fun)**：提供了公开稳定的 Node.js VM WAA 签名中继服务与环境参考。
 - **[Camoufox](https://github.com/daijro/camoufox)** 与 **[go-browserforge](https://github.com/brainplusplus/go-browserforge)**：提供了真实浏览器环境指纹数据与反指纹追踪生成算法。

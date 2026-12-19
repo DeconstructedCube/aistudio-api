@@ -332,21 +332,21 @@ flowchart TD
 > **上游偶发 403 / 404 说明**：
 > 在上游风控抽查或连接抖动时，即使 Cookie、SAPISIDHASH 与 `!proof` 签名均合法，上游仍可能偶发返回 403 `The caller does not have permission` 或 404 `Ambiguous request for service`。此类响应并非账号封禁，通常通过重放、在位重签或切换账号即可恢复。
 
-网关针对该报错建立 **5 级阶梯自愈机制（`Auth403RetryManager`）**，并在全流程中绑定 `auth_errors`（调度惩罚权重 `auth_errors * 200.0`）与 `cookie_id` 代际校验：
+网关针对该报错建立 **5 级阶梯自愈机制（`Auth403RetryManager`，位于 `src/aistudio_api/application/retry_executor.py`）**，并在全流程中绑定 `auth_errors`（调度惩罚权重 `auth_errors * 200.0`）与 `cookie_id` 代际校验：
 1. **第 1~2 次 403（在位重放）**：保留当前已签名请求原样重放，快速消化上游偶发风控抖动；
-2. **第 3~4 次 403（轮换与冷重建重签）**：第 3 次先触发 `RotateCookies` 轮换滚动 Cookie，并通过 `forceRecreate=true` 通知签名服务销毁热 Worker 冷重建后重新生成签名，第 4 次再次重签；
-3. **第 5 次 403（多账号故障转移）**：携带 `forceRecreate=true` 调用 `try_switch_account` 切换至下一个健康备用账号重试（单账号模式下则重置当前会话）。
+2. **第 3~4 次 403（轮换与冷重建重签）**：第 3 次先触发 `RotateCookies` 轮换滚动 Cookie，并以 `forceRecreate=true` 通知签名服务销毁热 Worker 冷重建后重新生成签名；第 4 次再次重签（`forceRecreate=false`）；
+3. **第 5 次 403（多账号故障转移）**：携带 `forceRecreate=true` 调用 `try_switch_account` 切换至下一个健康备用账号重试（单账号模式下则直接返回 HTTP 403）。
 ### 6.2 外层 HTTP 请求头与签名特征环境一致性约束 (403 权限异常根源)
 
 BotGuard 在前端或签名服务沙箱执行时，会调用 `navigator.userAgent` 提取当前宿主现场特征，并将此特征作为签名载荷的一部分加密到 Proof Token 中。
 
 **不同底层签名方案的特征环境差异**：
-1. **SpiderMonkey 152 原生方案 (`waa-signer`)**：底层基于 SpiderMonkey 152 纯 C++ 引擎与 Firefox 152 宿主环境，Token 内部加密绑定的是 Firefox 152 的 User-Agent 与特征指纹；
+1. **SpiderMonkey 159 原生方案 (`waa-signer`)**：底层基于 SpiderMonkey 159 纯 C++ 引擎与 Firefox 159 宿主环境（含 uTLS Firefox 159 ClientHello），Token 内部加密绑定的是 Firefox 159 的 User-Agent 与特征指纹；
 2. **NodeVM 沙箱方案 (`aistudio-pg-bridge` 等历史方案)**：底层基于 Node.js VM 模拟环境，Token 内部加密绑定的是特定版本的 Chromium / Chrome User-Agent。
 
 **一致性校验约束**：
 当客户端向上游发送 `GenerateContent` 时，Google 上游会解密 Token 并严格比对外层 HTTP 头的 `User-Agent` 与 Token 内部声明的客户端特征。若外层为 Chrome UA 而 Token 内绑定为 Firefox（或反之），上游将判定为环境篡改并直接返回 **HTTP 403 `The caller does not have permission`**。
-因此网关层统一使用本地 `waa-signer`（SpiderMonkey 152）并通过 stdio IPC 动态同步会话头，确保外层请求头与签名引擎底层环境始终一致。
+因此网关层统一使用本地 `waa-signer`（SpiderMonkey 159）并通过 stdio IPC（`proof.mint` / `rpc.send`）动态同步会话头与传输指纹，确保外层请求头与签名引擎底层环境始终一致。
 ## 7. 生命周期与会话约束
 
 1. **时效性与内容绑定**：快照 Token 内包含时间戳与挑战 Nonce，且与特定请求的内容哈希强绑定。内容修改后需重新计算哈希并生成新快照。
