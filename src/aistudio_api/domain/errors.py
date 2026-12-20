@@ -230,6 +230,27 @@ def is_transient_rpc_error(exc: Exception) -> bool:
     return False
 
 
+def is_quota_counting_503_payload(text: str) -> bool:
+    """识别计入账号额度的上游高负载 503 报错文本。"""
+    if not text:
+        return False
+    lower = text.lower()
+    return (
+        "this model is currently experiencing high demand" in lower
+        or "spikes in demand are usually temporary" in lower
+        or "the model is overloaded" in lower
+    )
+
+
+def is_quota_counting_503_error(exc: Exception) -> bool:
+    """判断异常是否为需要计入额度且禁止重试的特定高负载 503 错误。"""
+    return (
+        isinstance(exc, RequestError)
+        and exc.status == 503
+        and is_quota_counting_503_payload(str(exc))
+    )
+
+
 def is_transport_error(exc: Exception) -> bool:
     """识别由于传输中断、签名超时或连接异常引起的网关传输故障。"""
     if isinstance(exc, (TransportError, TimeoutError)):
@@ -271,6 +292,8 @@ __all__ = [
     "is_account_verification_required_payload",
     "is_html_payload",
     "is_login_redirect_payload",
+    "is_quota_counting_503_error",
+    "is_quota_counting_503_payload",
     "is_region_restricted_payload",
     "is_transient_rpc_error",
     "is_transport_error",

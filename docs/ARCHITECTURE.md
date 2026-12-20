@@ -106,7 +106,7 @@ flowchart TD
 | `account_orchestrator.py` | 提供全局防雪崩互斥锁（`_switch_lock`），在并发 429 与 403 异常时实现安全有序故障转移切号与单账号在位自愈 |
 | `account_service.py` | 账号领域用例（Cookie 保存、批量探活导入、凭据激活）封装，杜绝路由层穿透访问存储私有属性 |
 | `api_service_gemini.py` | 编排请求全生命周期，协调 WAA 签名、传输层流式交互及 SSE 响应 |
-| `retry_executor.py` | 实现 `Auth403RetryManager` 5 级 403 自愈、异常分类切号与调用历史落盘（含 503 计入当日用量） |
+| `retry_executor.py` | 实现 `Auth403RetryManager` 5 级 403 自愈、异常分类切号与调用历史落盘（特定高负载 503 计入当日用量并禁止重试直接报错提示） |
 | `background_tasks.py` | 后台定时刷新订阅等级与 7 分钟周期 `RotateCookies` 续期任务 |
 | `call_history.py` | 维护 `data/call_history.jsonl` API 调用记录持久化与条件查询 |
 | `cached_contents.py` / `interactions_service.py` / `media_operations.py` | 分别承接 `cachedContents`、`interactions` 以及 `:predict` / `:predictLongRunning` + `/operations` 状态管理 |

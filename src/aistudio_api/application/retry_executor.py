@@ -33,6 +33,7 @@ from aistudio_api.domain.errors import (
     SessionExpiredError,
     StaleSessionError,
     UsageLimitExceeded,
+    is_quota_counting_503_payload,
     is_transient_rpc_error,
     is_transport_error,
     parse_quota_error_info,
@@ -43,6 +44,8 @@ from aistudio_api.infrastructure.gateway.session import SessionContext
 from aistudio_api.infrastructure.utils.logger import get_logger
 
 logger = get_logger("api.gemini")
+
+QUOTA_COUNTING_503_HINT = "此 503 高负载错误仍会计入账号额度，已停止自动重试，请耐心等待后再试，不要反复重试。"
 
 
 def _record_and_raise(
@@ -471,13 +474,35 @@ async def _handle_request_error(
 ) -> bool:
     clean_msg = clean_upstream_error_message(str(exc))
     status_code = exc.status if exc.status > 0 else 500
-    if status_code == 503:
-        # 谷畜高负载 503 仍计入账号当日使用次数（即使后续切号重试成功）
-        record_request_rotator_event(
-            "error",
+    if status_code == 503 and (
+        is_quota_counting_503_payload(clean_msg)
+        or is_quota_counting_503_payload(str(exc))
+    ):
+        # 特定高负载 503 会计入账号当日额度，严禁重试并立刻报错提示用户耐心等待
+        message_with_hint = (
+            f"{clean_msg} [{QUOTA_COUNTING_503_HINT}]"
+            if clean_msg
+            else QUOTA_COUNTING_503_HINT
+        )
+        logger.warning(
+            "触发计入额度的 503 高负载错误，已禁止重试并立即报错: model=%s, account=%s, message=%s",
+            target_model,
+            failed_id or "unknown",
+            clean_msg,
+        )
+        _record_and_raise(
+            exc,
             model=target_model,
+            http_status=503,
+            error_type="upstream_overload",
+            message=message_with_hint,
             request_ctx=request_ctx,
+            endpoint=endpoint,
+            stream=stream,
+            duration_ms=duration_ms,
             record_event=record_event,
+            record_runtime=True,
+            record_rotator=True,
         )
     if status_code in (500, 502, 503, 504):
         if not has_yielded_data and attempt < max_retries - 1:
