@@ -64,7 +64,8 @@ $Tarball = "spidermonkey-$SM_VERSION-$ARCH.tar.gz"
 
 $DepsRoot = "$ScriptDir\.deps"
 $ToolsDir = "$DepsRoot\tools"
-$DepsDir = "$DepsRoot\spidermonkey\$ARCH"
+# SpiderMonkey 静态库缓存按版本与目标架构隔离，切换版本时不会复用旧版缓存，也不会删除旧版本目录
+$DepsDir = "$DepsRoot\spidermonkey\$SM_VERSION\$ARCH"
 $BinDir = "$ScriptDir\bin"
 $OutExe = "$BinDir\waa-signer.exe"
 
@@ -512,13 +513,13 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# 若旧版 waa-signer.exe 仍在后台运行，先尝试结束以免替换被文件锁拒绝
-Get-Process -Name "waa-signer" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# 仅替换本次构建的产物，不终止其他目录下的同名进程。
 try {
-    Move-Item -Path $TmpExe -Destination $OutExe -Force -ErrorAction Stop
+    Move-Item -LiteralPath $TmpExe -Destination $OutExe -Force -ErrorAction Stop
 } catch {
-    Remove-Item $TmpExe -Force -ErrorAction SilentlyContinue
-    Write-Host "错误: 替换 $OutExe 失败（文件可能被占用或被安全软件拦截）: $_" -ForegroundColor Red
+    $replaceError = $_.Exception.Message
+    Remove-Item -LiteralPath $TmpExe -Force -ErrorAction SilentlyContinue
+    Write-Host "错误: 替换 $OutExe 失败。如果该文件正被占用，请先停止对应服务后重试。详细信息: $replaceError" -ForegroundColor Red
     exit 1
 }
 
