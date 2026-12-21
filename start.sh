@@ -10,6 +10,10 @@ PORT="${AISTUDIO_PORT:-8080}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --port)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "错误: --port 需要指定端口号" >&2
+        exit 1
+      fi
       PORT="$2"
       shift 2
       ;;

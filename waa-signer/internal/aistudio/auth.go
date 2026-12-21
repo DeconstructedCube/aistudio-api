@@ -1,7 +1,6 @@
 package aistudio
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,8 +11,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/Mag1cFall/AIStudio2API/internal/camoufoxnative"
 )
 
 // StateCookie 表示 Playwright storage state 中的 Cookie
@@ -29,8 +26,8 @@ type StateCookie struct {
 	PartitionKey string  `json:"partitionKey,omitempty"`
 }
 
-// rotatingCookieNames 是 Google 每次响应都会轮换的 Cookie 名
-var rotatingCookieNames = map[string]bool{"SIDCC": true, "__Secure-1PSIDCC": true, "__Secure-3PSIDCC": true}
+// RotatingCookieNames 是 Google 每次响应都会轮换的 Cookie 名
+var RotatingCookieNames = map[string]bool{"SIDCC": true, "__Secure-1PSIDCC": true, "__Secure-3PSIDCC": true}
 
 // rotatingCookieWriteInterval 是只有轮换 Cookie 变化时磁盘状态的最短写入间隔
 const rotatingCookieWriteInterval = 30 * time.Second
@@ -42,7 +39,7 @@ func onlyRotatingCookiesChanged(previous []StateCookie, next []StateCookie) bool
 	}
 	for index, cookie := range next {
 		old := previous[index]
-		if rotatingCookieNames[cookie.Name] {
+		if RotatingCookieNames[cookie.Name] {
 			old.Value, old.Expires = cookie.Value, cookie.Expires
 		}
 		if old != cookie {
@@ -69,74 +66,6 @@ type StorageState struct {
 	Cookies []StateCookie   `json:"cookies"`
 	Origins []StorageOrigin `json:"origins"`
 	extra   map[string]json.RawMessage
-}
-
-// AuthSource 记录认证状态的来源
-type AuthSource struct {
-	Browser string `json:"browser"`
-	Root    string `json:"root,omitempty"`
-	Profile string `json:"profile,omitempty"`
-	Email   string `json:"email,omitempty"`
-}
-
-// ChromeOAuthMaterial 保存 Chrome OAuth 续签材料，设备绑定密钥可为空
-type ChromeOAuthMaterial struct {
-	GaiaID            string `json:"gaia_id"`
-	RefreshToken      string `json:"refresh_token"`
-	WrappedBindingKey []byte `json:"wrapped_binding_key,omitempty"`
-}
-
-// AuthExtension 保存 aistudio2api 认证扩展
-type AuthExtension struct {
-	Source AuthSource           `json:"source"`
-	OAuth  *ChromeOAuthMaterial `json:"oauth,omitempty"`
-}
-
-const authExtensionKey = "aistudio2api"
-
-// SetAuthExtension 写入 aistudio2api 认证扩展
-func (s *StorageState) SetAuthExtension(extension AuthExtension) {
-	raw, _ := json.Marshal(extension)
-	if s.extra == nil {
-		s.extra = make(map[string]json.RawMessage)
-	}
-	s.extra[authExtensionKey] = raw
-}
-
-// AuthExtension 返回 aistudio2api 认证扩展
-func (s StorageState) AuthExtension() (AuthExtension, bool, error) {
-	raw, exists := s.extra[authExtensionKey]
-	if !exists {
-		return AuthExtension{}, false, nil
-	}
-	var extension AuthExtension
-	if err := json.Unmarshal(raw, &extension); err != nil {
-		return AuthExtension{}, true, fmt.Errorf("解析认证扩展: %w", err)
-	}
-	return extension, true, nil
-}
-
-// IsolatedLoginRequest 描述独立浏览器登录所需的稳定环境，View 不为空时登录画面显示在管理页登录窗口
-type IsolatedLoginRequest struct {
-	Directory string
-	Proxy     string
-	Locale    string
-	Timezone  string
-	View      *camoufoxnative.LiveView
-}
-
-// IsolatedLoginResult 返回独立浏览器导出的认证状态
-type IsolatedLoginResult struct {
-	StorageState StorageState
-	Email        string
-	VerifiedAt   time.Time
-	DriveError   string
-	CloseError   string
-}
-
-// IsolatedLoginDriver 定义独立浏览器登录
-type IsolatedLoginDriver interface {
-	Login(context.Context, IsolatedLoginRequest) (IsolatedLoginResult, error)
 }
 
 // LoadStorageState 读取并校验 Playwright storage state

@@ -10,7 +10,7 @@ import {
   MEDIA_RESOLUTION_OPTIONS,
   THINKING_LEVEL_OPTIONS,
   TOOL_SUGGESTIONS,
-} from './schema.ts'
+} from './constants.ts'
 import ConfigSafetyGrid from './ConfigSafetyGrid.vue'
 import ConfigSelect from './ConfigSelect.vue'
 import ConfigSwitch from './ConfigSwitch.vue'

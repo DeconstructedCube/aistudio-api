@@ -360,6 +360,29 @@ def test_repo_config_matches_playground_quotas_and_paid_tiers(monkeypatch):
         ).daily_token_limit
         == 25_000_000
     )
+    assert resolve_tier_quota_limits(
+        "Free", "gemini-helium", config_path=repo_config
+    ) == resolve_tier_quota_limits(
+        "Free", "gemini-4-hydrogen", config_path=repo_config
+    )
+    assert resolve_tier_quota_limits(
+        "Plus", "gemini-helium", config_path=repo_config
+    ) == resolve_tier_quota_limits(
+        "Plus", "gemini-4-hydrogen", config_path=repo_config
+    )
+    assert resolve_tier_quota_limits(
+        "Pro", "gemini-helium", config_path=repo_config
+    ) == resolve_tier_quota_limits("Pro", "gemini-4-hydrogen", config_path=repo_config)
+    assert resolve_tier_quota_limits(
+        "Ultra", "gemini-helium", config_path=repo_config
+    ) == resolve_tier_quota_limits(
+        "Ultra", "gemini-4-hydrogen", config_path=repo_config
+    )
+    assert resolve_tier_quota_limits(
+        "Ultra_20X", "gemini-helium", config_path=repo_config
+    ) == resolve_tier_quota_limits(
+        "Ultra_20X", "gemini-4-hydrogen", config_path=repo_config
+    )
     assert (
         resolve_tier_quota_limits(
             "Ultra", "gemini-4-carbon", config_path=repo_config
@@ -388,6 +411,8 @@ def test_repo_config_matches_playground_quotas_and_paid_tiers(monkeypatch):
     svc = ModelDiscoveryService()
     assert svc.is_paid_model("gemini-4-hydrogen") is False
     assert svc.is_model_allowed_for_tier("gemini-4-hydrogen", "Free") is True
+    assert svc.is_paid_model("gemini-helium") is False
+    assert svc.is_model_allowed_for_tier("gemini-helium", "Free") is True
     assert svc.is_paid_model("gemini-4-neon") is True
     assert svc.is_model_allowed_for_tier("gemini-4-neon", "Free") is False
     assert svc.is_model_allowed_for_tier("gemini-4-neon", "Pro") is True
@@ -448,11 +473,10 @@ def test_partial_rotator_config_deep_merges_defaults_without_key_error(
 ):
     from unittest.mock import MagicMock
 
-    from aistudio_api.application.account_rotator import AccountRotator, AccountStats
-    from aistudio_api.infrastructure.account.account_store import (
-        AccountMeta,
-        AccountStore,
-    )
+    from aistudio_api.application.account_rotator import AccountRotator
+    from aistudio_api.application.rotator_stats import AccountStats
+    from aistudio_api.infrastructure.account.account_models import AccountMeta
+    from aistudio_api.infrastructure.account.account_store import AccountStore
     from aistudio_api.infrastructure.config import (
         get_configured_rotator_settings,
         invalidate_config_cache,
@@ -516,3 +540,17 @@ model_defaults:
     os.utime(config_path, ns=(old_ns + 1_000_000, old_ns + 1_000_000))
     second = resolve_model_defaults("gemini-3.7-flash", config_path=config_path)
     assert second.generation_config_defaults["temperature"] == 0.9
+
+
+def test_gemini_helium_long_output_and_minimal_thinking():
+    from aistudio_api.application.request_normalizers import parse_thinking_level
+    from aistudio_api.infrastructure.gateway.builtin_tools import (
+        supports_long_output_capability,
+    )
+    from aistudio_api.infrastructure.gateway.wire_types import ThinkingLevel
+
+    assert supports_long_output_capability("gemini-helium") is True
+    assert supports_long_output_capability("models/gemini-helium") is True
+    assert parse_thinking_level("MINIMAL", model="gemini-helium") is (
+        ThinkingLevel.MINIMAL
+    )

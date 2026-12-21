@@ -33,6 +33,32 @@ Set-Location $ScriptDir
 
 $SM_VERSION = "v159.0-aistudio2api.4"
 $ZIG_VERSION = "0.17.1"
+$SM_SHA256_WINDOWS_AMD64 = ""
+$ZIG_SHA256_WINDOWS_X86_64 = ""
+
+$DepsEnvFile = "$ScriptDir\deps.env"
+if (Test-Path $DepsEnvFile) {
+    foreach ($rawLine in (Get-Content -Path $DepsEnvFile -Encoding UTF8)) {
+        $line = $rawLine.Trim()
+        if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith("#")) { continue }
+        $eqIdx = $line.IndexOf("=")
+        if ($eqIdx -lt 1) { continue }
+        $key = $line.Substring(0, $eqIdx).Trim()
+        $val = $line.Substring($eqIdx + 1).Trim()
+        if ($val.Length -ge 2) {
+            if (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'"))) {
+                $val = $val.Substring(1, $val.Length - 2)
+            }
+        }
+        switch ($key) {
+            "SM_VERSION" { if (-not [string]::IsNullOrWhiteSpace($val)) { $SM_VERSION = $val } }
+            "ZIG_FALLBACK_VERSION" { if (-not [string]::IsNullOrWhiteSpace($val)) { $ZIG_VERSION = $val } }
+            "SM_SHA256_WINDOWS_AMD64" { $SM_SHA256_WINDOWS_AMD64 = $val }
+            "ZIG_SHA256_WINDOWS_X86_64" { $ZIG_SHA256_WINDOWS_X86_64 = $val }
+        }
+    }
+}
+
 $ARCH = "windows-amd64"
 $Tarball = "spidermonkey-$SM_VERSION-$ARCH.tar.gz"
 
@@ -153,6 +179,23 @@ function Test-ZipArchive([string]$path, [long]$minBytes) {
     } catch {
         return $false
     }
+}
+
+function Test-OptionalSha256([string]$path, [string]$expected, [string]$label) {
+    if ([string]::IsNullOrWhiteSpace($expected)) { return $true }
+    $normExpected = $expected.Trim().ToLowerInvariant()
+    try {
+        $actual = (Get-FileHash -Path $path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    } catch {
+        Write-Host ">>> 警告: SHA-256 校验无法执行 ($label): $_" -ForegroundColor Yellow
+        return $false
+    }
+    if ($actual -ne $normExpected) {
+        Write-Host ">>> 警告: SHA-256 校验失败 ($label): 期望 $normExpected, 实际 $actual" -ForegroundColor Yellow
+        return $false
+    }
+    Write-Host ">>> SHA-256 校验通过: $label" -ForegroundColor Green
+    return $true
 }
 
 function Get-GoMajorMinor {
@@ -309,7 +352,7 @@ if (-not $zigExe -and -not $mingwClang) {
         "https://ghproxy.net/https://ziglang.org/download/$ZIG_VERSION/$zigZipName"
     )
     foreach ($u in $zigUrls) {
-        if ((Download-File $u $zigZipPath $EffectiveProxy) -and (Test-ZipArchive $zigZipPath 15000000)) {
+        if ((Download-File $u $zigZipPath $EffectiveProxy) -and (Test-ZipArchive $zigZipPath 15000000) -and (Test-OptionalSha256 $zigZipPath $ZIG_SHA256_WINDOWS_X86_64 $zigZipName)) {
             $zigTemp = "$ToolsDir\_zig_extract"
             if (Test-Path $zigTemp) { Remove-Item $zigTemp -Recurse -Force }
             Expand-Archive -Path $zigZipPath -DestinationPath $zigTemp -Force
@@ -374,7 +417,7 @@ if ($ForceDownload -or -not (Test-Path $LibStatic) -or -not (Test-Path $HeaderAp
 
     foreach ($c in $candidateFiles) {
         if ([string]::IsNullOrWhiteSpace($c)) { continue }
-        if (Test-TarGz $c 10000000) {
+        if ((Test-TarGz $c 10000000) -and (Test-OptionalSha256 $c $SM_SHA256_WINDOWS_AMD64 $Tarball)) {
             Write-Host ">>> 检测到有效本地静态依赖包: $c" -ForegroundColor Green
             if ($c -ne $TempTar) { Copy-Item $c $TempTar -Force }
             $downloadSuccess = $true
@@ -395,7 +438,7 @@ if ($ForceDownload -or -not (Test-Path $LibStatic) -or -not (Test-Path $HeaderAp
         )
         foreach ($url in $urlsToTry) {
             Write-Host ">>> 正在下载 SpiderMonkey 静态依赖库: $url" -ForegroundColor Cyan
-            if ((Download-File $url $TempTar $EffectiveProxy) -and (Test-TarGz $TempTar 10000000)) {
+            if ((Download-File $url $TempTar $EffectiveProxy) -and (Test-TarGz $TempTar 10000000) -and (Test-OptionalSha256 $TempTar $SM_SHA256_WINDOWS_AMD64 $Tarball)) {
                 $downloadSuccess = $true
                 break
             }
@@ -406,7 +449,7 @@ if ($ForceDownload -or -not (Test-Path $LibStatic) -or -not (Test-Path $HeaderAp
     if (-not $downloadSuccess) {
         Write-Host ""
         Write-Host "错误: 自动下载 SpiderMonkey 静态依赖包失败。" -ForegroundColor Red
-        Write-Host "请尝试使用 --Proxy http://127.0.0.1:7890 重试，或手动下载后放入 $DepsRoot\:" -ForegroundColor Yellow
+        Write-Host "请尝试使用 -Proxy http://127.0.0.1:7890 重试，或手动下载后放入 $DepsRoot\:" -ForegroundColor Yellow
         Write-Host "  https://github.com/Mag1cFall/firefox/releases/download/$SM_VERSION/$Tarball" -ForegroundColor Cyan
         exit 1
     }
@@ -457,12 +500,12 @@ if (-not (Test-Path $BinDir)) {
 Write-Host ">>> 开始编译 waa-signer.exe (CGO_ENABLED=1 GOOS=windows GOARCH=amd64)..." -ForegroundColor Cyan
 $ldflags = "-s -w"
 if (-not [string]::IsNullOrWhiteSpace($ExtLdFlags)) {
-    $ldflags += " -extldflags `"$ExtLdFlags`""
+    $ldflags += " -linkmode external -extldflags '$ExtLdFlags'"
 }
 
 $TmpExe = "$OutExe.tmp"
 Remove-Item $TmpExe -Force -ErrorAction SilentlyContinue
-& go build -buildvcs=false -trimpath -tags "netgo,osusergo" -ldflags "$ldflags" -o $TmpExe ./cmd/waa-signer
+& go build -buildvcs=false -trimpath -tags "netgo,osusergo" "-ldflags=$ldflags" -o $TmpExe ./cmd/waa-signer
 if ($LASTEXITCODE -ne 0) {
     Remove-Item $TmpExe -Force -ErrorAction SilentlyContinue
     Write-Host "错误: 编译 waa-signer.exe 失败！" -ForegroundColor Red

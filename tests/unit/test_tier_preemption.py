@@ -12,7 +12,8 @@ from aistudio_api.api.state import runtime_state
 from aistudio_api.application.account_orchestrator import ensure_active_account
 from aistudio_api.application.account_rotator import AccountRotator
 from aistudio_api.application.account_service import AccountService
-from aistudio_api.infrastructure.account.account_store import AccountMeta, AccountStore
+from aistudio_api.infrastructure.account.account_models import AccountMeta
+from aistudio_api.infrastructure.account.account_store import AccountStore
 from aistudio_api.infrastructure.gateway.session import GatewaySession
 
 
@@ -204,10 +205,10 @@ async def test_detect_account_tier_preserves_paid_tier_on_probe_failure(tmp_path
 
     from aistudio_api.api.routes_accounts import detect_account_tier
     from aistudio_api.application.account_service import AccountService
-    from aistudio_api.infrastructure.account.account_store import AccountStore
-    from aistudio_api.infrastructure.account.cookie_parser import (
+    from aistudio_api.infrastructure.account.account_prober import (
         probe_account_benefit_tier,
     )
+    from aistudio_api.infrastructure.account.account_store import AccountStore
 
     def failing_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(503, text="Service Unavailable")
@@ -241,7 +242,7 @@ async def test_probe_google_accounts_distinguishes_free_from_pro_trial(monkeypat
     """[null, 1, 0] must be classified as Free (never Pro), and ListModels must not fabricate Ultra on probe failure."""
     import httpx
 
-    from aistudio_api.infrastructure.account.cookie_parser import (
+    from aistudio_api.infrastructure.account.account_prober import (
         probe_google_accounts_infinite,
     )
 

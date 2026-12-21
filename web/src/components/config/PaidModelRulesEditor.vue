@@ -2,8 +2,13 @@
 import { ref, computed } from 'vue'
 import type { PaidModelRulesConfig, PaidModelRuleItem } from './types.ts'
 import ConfigTagList from './ConfigTagList.vue'
+import MatchRulesEditor from './MatchRulesEditor.vue'
 import FieldHelpTip from './FieldHelpTip.vue'
+import { STANDARD_TIERS } from './constants.ts'
 import Button from '@/components/ui/Button.vue'
+import { useConfirm } from '@/composables/useConfirm.ts'
+import { useToastStore } from '@/stores/toast.ts'
+import { deepClone } from '@/utils/clone.ts'
 import { ShieldCheck, Plus, Trash2 } from 'lucide-vue-next'
 
 const props = defineProps<{
@@ -15,11 +20,12 @@ const emit = defineEmits<{
   'update:rules': [val: PaidModelRulesConfig]
 }>()
 
-const DEFAULT_TIERS = ['Free', 'Plus', 'Pro', 'Ultra', 'Ultra_20X']
+const { confirm } = useConfirm()
+const toast = useToastStore()
 const newRuleKey = ref('')
 
 const tierChoices = computed(() => {
-  const set = new Set<string>(DEFAULT_TIERS)
+  const set = new Set<string>(STANDARD_TIERS)
   for (const t of props.availableTiers || []) {
     if (t && t !== 'overrides') set.add(t)
   }
@@ -32,7 +38,7 @@ const tierChoices = computed(() => {
 })
 
 function cloneRules(): PaidModelRulesConfig {
-  return JSON.parse(JSON.stringify(props.rules || {})) as PaidModelRulesConfig
+  return deepClone(props.rules || {})
 }
 
 function handleAddRule() {
@@ -52,7 +58,10 @@ function handleRenameRule(oldKey: string, rawNewKey: string) {
   const newKey = rawNewKey.trim().replace(/\s+/g, '_')
   if (!newKey || newKey === oldKey) return
   const next = cloneRules()
-  if (next[newKey]) return
+  if (next[newKey]) {
+    toast.warning(`准入规则 "${newKey}" 已存在，请使用其他名称`)
+    return
+  }
   const rebuilt: PaidModelRulesConfig = {}
   for (const [k, v] of Object.entries(next)) {
     rebuilt[k === oldKey ? newKey : k] = v
@@ -60,8 +69,17 @@ function handleRenameRule(oldKey: string, rawNewKey: string) {
   emit('update:rules', rebuilt)
 }
 
-function handleDeleteRule(key: string) {
-  if (!confirm(`确定要删除付费准入规则 "${key}" 吗？`)) return
+async function handleDeleteRule(key: string) {
+  if (
+    !(await confirm({
+      title: '删除付费准入规则',
+      message: `确定要删除付费准入规则 "${key}" 吗？`,
+      confirmText: '删除',
+      variant: 'danger',
+    }))
+  ) {
+    return
+  }
   const next = cloneRules()
   delete next[key]
   emit('update:rules', next)
@@ -198,26 +216,15 @@ function updateRequiredTiers(key: string, tiers: string[]) {
         </div>
 
         <!-- Match Conditions -->
-        <div class="p-3 bg-gray-50/70 border border-gray-200/70 rounded-xl grid grid-cols-1 md:grid-cols-3 gap-3">
-          <ConfigTagList
-            :model-value="rule.contains || []"
-            label="包含关键词 (contains)"
-            placeholder="如 neon, carbon, veo"
-            @update:model-value="updateMatchList(String(ruleKey), 'contains', $event as string[])"
-          />
-          <ConfigTagList
-            :model-value="rule.prefixes || []"
-            label="前缀匹配 (prefixes)"
-            placeholder="如 veo-, imagen-"
-            @update:model-value="updateMatchList(String(ruleKey), 'prefixes', $event as string[])"
-          />
-          <ConfigTagList
-            :model-value="rule.exact || []"
-            label="精确匹配 (exact)"
-            placeholder="如 gemini-3.1-pro-preview"
-            @update:model-value="updateMatchList(String(ruleKey), 'exact', $event as string[])"
-          />
-        </div>
+        <MatchRulesEditor
+          :contains="rule.contains"
+          :prefixes="rule.prefixes"
+          :exact="rule.exact"
+          contains-placeholder="如 neon, carbon, veo"
+          prefixes-placeholder="如 veo-, imagen-"
+          exact-placeholder="如 gemini-3.1-pro-preview"
+          @update:field="(field, tags) => updateMatchList(String(ruleKey), field, tags)"
+        />
       </div>
     </div>
 

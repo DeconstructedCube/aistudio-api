@@ -62,6 +62,46 @@ log()  { printf '[waa-signer] %s\n' "$*" >&2; }
 warn() { printf '[waa-signer][警告] %s\n' "$*" >&2; }
 die()  { printf '[waa-signer][错误] %s\n' "$*" >&2; exit 1; }
 
+load_deps_env() {
+  local env_file="${SCRIPT_DIR}/deps.env"
+  [ -f "$env_file" ] || return 0
+  local line key val
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      ''|\#*) continue ;;
+      *=*) ;;
+      *) continue ;;
+    esac
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="$(printf '%s' "$key" | tr -d '[:space:]')"
+    val="$(printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    if [ "${#val}" -ge 2 ]; then
+      case "$val" in
+        \"*\") val="${val#\"}"; val="${val%\"}" ;;
+        \'*\') val="${val#\'}"; val="${val%\'}" ;;
+      esac
+    fi
+    case "$key" in
+      SM_VERSION)
+        [ -n "$val" ] && SM_VERSION="$val"
+        ;;
+      ZIG_FALLBACK_VERSION)
+        [ -n "$val" ] && ZIG_FALLBACK_VERSION="$val"
+        ;;
+      SM_SHA256_*|ZIG_SHA256_*)
+        if [[ "$key" =~ ^[A-Z0-9_]+$ ]]; then
+          printf -v "$key" '%s' "$val"
+        fi
+        ;;
+    esac
+  done < "$env_file"
+}
+
+load_deps_env
+
 is_termux() {
   [ -n "${PREFIX:-}" ] && [[ "$PREFIX" == *"/com.termux"* ]] && return 0
   [ -d "/data/data/com.termux/files/usr" ] && command -v pkg >/dev/null 2>&1 && return 0
@@ -188,6 +228,43 @@ verify_tar_xz() {
   sz="$(wc -c < "$f" | tr -d '[:space:]')"
   [ "${sz:-0}" -ge "$min_bytes" ] || return 1
   tar -tJf "$f" >/dev/null 2>&1 || return 1
+  return 0
+}
+
+sha256_file() {
+  local f="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$f" | awk '{print $1}'
+    return
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$f" | awk '{print $1}'
+    return
+  fi
+  if command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 -r "$f" | awk '{print $1}'
+    return
+  fi
+  return 1
+}
+
+verify_optional_sha256() {
+  local f="$1"
+  local expected="$2"
+  local label="${3:-$f}"
+  expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  [ -z "$expected" ] && return 0
+  local actual
+  if ! actual="$(sha256_file "$f")"; then
+    warn "已配置 SHA-256 (${label}) 但系统缺少 sha256sum/shasum/openssl，拒绝跳过校验"
+    return 1
+  fi
+  actual="$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [ "$actual" != "$expected" ]; then
+    warn "SHA-256 校验失败 (${label}): 期望 ${expected}, 实际 ${actual}"
+    return 1
+  fi
+  log "SHA-256 校验通过: ${label}"
   return 0
 }
 
@@ -405,12 +482,14 @@ install_portable_zig() {
     "https://ziglang.org/download/${ZIG_FALLBACK_VERSION}/${tar_name}"
     "https://ghproxy.net/https://ziglang.org/download/${ZIG_FALLBACK_VERSION}/${tar_name}"
   )
+  local zig_sha_key="ZIG_SHA256_LINUX_$(printf '%s' "$HOST_ZIG_ARCH" | tr '[:lower:]-' '[:upper:]_')"
+  local zig_expected_sha="${!zig_sha_key:-}"
   local ok=0
   local u
   for u in "${dl_urls[@]}"; do
     log "正在下载免配置静态编译器 Zig ${ZIG_FALLBACK_VERSION}: $u"
     rm -f "$tmp_tar"
-    if curl_fetch "$u" "$tmp_tar" && verify_tar_xz "$tmp_tar" 15000000; then
+    if curl_fetch "$u" "$tmp_tar" && verify_tar_xz "$tmp_tar" 15000000 && verify_optional_sha256 "$tmp_tar" "$zig_expected_sha" "$tar_name"; then
       ok=1
       break
     fi
@@ -524,11 +603,13 @@ ensure_spidermonkey_deps() {
   local tarball="spidermonkey-${SM_VERSION}-${SM_ARCH}.tar.gz"
   local official_url="https://github.com/Mag1cFall/firefox/releases/download/${SM_VERSION}/${tarball}"
   local temp_tar="${SCRIPT_DIR}/.deps/${tarball}"
+  local sm_sha_key="SM_SHA256_$(printf '%s' "$SM_ARCH" | tr '[:lower:]-' '[:upper:]_')"
+  local sm_expected_sha="${!sm_sha_key:-}"
 
   local has_local=0
   local candidate
   for candidate in "$temp_tar" "${SCRIPT_DIR}/${tarball}" "${HOME}/Downloads/${tarball}"; do
-    if verify_tar_gz "$candidate" 10000000; then
+    if verify_tar_gz "$candidate" 10000000 && verify_optional_sha256 "$candidate" "$sm_expected_sha" "$tarball"; then
       log "检测到有效本地 SpiderMonkey 依赖包: ${candidate}"
       if [ "$candidate" != "$temp_tar" ]; then
         cp -f "$candidate" "$temp_tar"
@@ -553,7 +634,7 @@ ensure_spidermonkey_deps() {
     for url in "${download_urls[@]}"; do
       log "正在下载 SpiderMonkey 静态依赖库: ${url}"
       rm -f "$temp_tar"
-      if curl_fetch "$url" "$temp_tar" && verify_tar_gz "$temp_tar" 10000000; then
+      if curl_fetch "$url" "$temp_tar" && verify_tar_gz "$temp_tar" 10000000 && verify_optional_sha256 "$temp_tar" "$sm_expected_sha" "$tarball"; then
         dl_ok=1
         break
       fi
@@ -563,7 +644,7 @@ ensure_spidermonkey_deps() {
       echo "" >&2
       echo "==================================================================" >&2
       echo "错误: 下载 SpiderMonkey 依赖包失败。请尝试:" >&2
-      echo "  1) 设置代理重试: bash install.sh --proxy http://127.0.0.1:7890" >&2
+      echo "  1) 设置代理重试: bash build.sh --proxy http://127.0.0.1:7890" >&2
       echo "  2) 或用浏览器手动下载下方文件并放入 ${SCRIPT_DIR}/.deps/ 目录:" >&2
       echo "     ${official_url}" >&2
       echo "==================================================================" >&2

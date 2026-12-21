@@ -1,18 +1,10 @@
 <script setup lang="ts">
 import type { MatchRules, TierQuotaRule } from './types.ts'
-import ConfigTagList from './ConfigTagList.vue'
+import MatchRulesEditor from './MatchRulesEditor.vue'
 import FieldHelpTip from './FieldHelpTip.vue'
+import { TOKEN_PRESETS } from './constants.ts'
 import { formatTokenCount } from '@/utils/format.ts'
 import { ArrowDown, ArrowUp, Trash2 } from 'lucide-vue-next'
-
-const TOKEN_PRESETS = [
-  { label: '500万', value: 5_000_000 },
-  { label: '1000万', value: 10_000_000 },
-  { label: '1300万', value: 13_000_000 },
-  { label: '1500万', value: 15_000_000 },
-  { label: '2500万', value: 25_000_000 },
-  { label: '不限', value: null },
-]
 
 defineProps<{
   ruleKey: string
@@ -134,25 +126,14 @@ const emit = defineEmits<{
     </div>
 
     <!-- Match Conditions -->
-    <div class="p-3 bg-gray-50/70 border border-gray-200/70 rounded-xl grid grid-cols-1 md:grid-cols-3 gap-3">
-      <ConfigTagList
-        :model-value="rule.match?.contains || []"
-        label="包含关键词 (contains)"
-        placeholder="如 hydrogen, flash"
-        @update:model-value="emit('update:match', 'contains', $event as string[])"
-      />
-      <ConfigTagList
-        :model-value="rule.match?.prefixes || []"
-        label="前缀匹配 (prefixes)"
-        placeholder="如 gemini-3.1-"
-        @update:model-value="emit('update:match', 'prefixes', $event as string[])"
-      />
-      <ConfigTagList
-        :model-value="rule.match?.exact || []"
-        label="精确匹配 (exact)"
-        placeholder="如 gemini-4-neon"
-        @update:model-value="emit('update:match', 'exact', $event as string[])"
-      />
-    </div>
+    <MatchRulesEditor
+      :contains="rule.match?.contains"
+      :prefixes="rule.match?.prefixes"
+      :exact="rule.match?.exact"
+      contains-placeholder="如 hydrogen, flash"
+      prefixes-placeholder="如 gemini-3.1-"
+      exact-placeholder="如 gemini-4-neon"
+      @update:field="(field, tags) => emit('update:match', field, tags)"
+    />
   </div>
 </template>

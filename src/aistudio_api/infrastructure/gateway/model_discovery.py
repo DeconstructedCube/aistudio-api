@@ -12,9 +12,11 @@ import httpx
 if TYPE_CHECKING:
     from aistudio_api.infrastructure.gateway.session import GatewaySession
 
-from aistudio_api.infrastructure.account.cookie_parser import (
+from aistudio_api.infrastructure.account.cookie_codec import (
     build_makersuite_headers,
     filter_minimal_cookies,
+)
+from aistudio_api.infrastructure.account.credential_cache import (
     load_cookies_from_auth_file,
 )
 from aistudio_api.infrastructure.config import (
@@ -23,188 +25,17 @@ from aistudio_api.infrastructure.config import (
 )
 from aistudio_api.infrastructure.utils.logger import get_logger
 
+from .fallback_models import _FALLBACK_MODELS
+from .model_wire_parser import (
+    _parse_quota_models as _wire_parse_quota_models,
+    _parse_raw_models as _wire_parse_raw_models,
+)
+
 logger = get_logger("model_discovery")
 
-
-# ListModels field 65 (index 64) 主能力码语义映射
-MODEL_CAPABILITY_NAMES: dict[int, str] = {
-    1: "chat_model",
-    9: "code_execution",
-    10: "function_declarations",
-    12: "google_search",
-    13: "url_context",
-    20: "video_route",
-    21: "image_route",
-    25: "thinking",
-    26: "live_route",
-    35: "thinking_budget",
-    37: "speech_route",
-    43: "media_resolution",
-    46: "speech_translation",
-    47: "aspect_ratio",
-    48: "code_assistant",
-    49: "output_resolution",
-    52: "thinking_level",
-    53: "music_route",
-    54: "image_search",
-    58: "google_maps",
-    59: "interaction_route",
-    67: "tts_voices",
-    85: "speech_metadata",
-    91: "output_continuation",
-}
-
-
-def _extract_int_list(raw: object) -> list[int]:
-    if not isinstance(raw, list):
-        return []
-    res: list[int] = []
-    for item in raw:
-        if isinstance(item, bool):
-            continue
-        if isinstance(item, int):
-            res.append(item)
-        elif isinstance(item, float) and item.is_integer():
-            res.append(int(item))
-    return res
-
-
-def _extract_model_aliases(raw: object) -> list[str]:
-    if not isinstance(raw, list) or not raw:
-        return []
-    if isinstance(raw[0], str):
-        return [
-            s.removeprefix("models/") for s in raw if isinstance(s, str) and s.strip()
-        ]
-    aliases: list[str] = []
-    for item in raw:
-        if (
-            isinstance(item, list)
-            and item
-            and isinstance(item[0], str)
-            and item[0].strip()
-        ):
-            aliases.append(item[0].removeprefix("models/"))
-    return aliases
-
-
-# 本地保底默认模型列表（当网络未就绪或未配置账号时使用）
-_FALLBACK_MODELS = [
-    {
-        "id": "gemini-4-hydrogen",
-        "displayName": "Gemini 4 Hydrogen",
-        "description": "Gemini 4 Hydrogen flagship model",
-    },
-    {
-        "id": "gemini-4-neon",
-        "displayName": "Gemini 4 Neon",
-        "description": "Gemini 4 Neon Pro flagship model",
-        "paid": True,
-        "accessModes": [3],
-    },
-    {
-        "id": "gemini-3.8-flash",
-        "displayName": "Gemini 3.8 Flash",
-        "description": "Latest Gemini 3.8 Flash model",
-    },
-    {
-        "id": "gemini-3.7-flash",
-        "displayName": "Gemini 3.7 Flash",
-        "description": "Gemini 3.7 Flash default text model",
-    },
-    {
-        "id": "gemini-3.5-flash-lite",
-        "displayName": "Gemini 3.5 Flash Lite",
-        "description": "Ultra fast and lightweight model",
-    },
-    {
-        "id": "gemini-3.1-pro-preview",
-        "displayName": "Gemini 3.1 Pro Preview",
-        "description": "Pro capabilities with complex reasoning",
-    },
-    {
-        "id": "gemini-3.6-flash",
-        "displayName": "Gemini 3.6 Flash",
-        "description": "High throughput flash model",
-    },
-    {
-        "id": "gemini-3.5-flash",
-        "displayName": "Gemini 3.5 Flash",
-        "description": "Balanced high-performance flash model",
-    },
-    {
-        "id": "gemini-3.1-flash-image",
-        "displayName": "Nano Banana 2",
-        "description": "Image generation and multimodal editing",
-    },
-    {
-        "id": "gemini-3-pro-image",
-        "displayName": "Nano Banana Pro",
-        "description": "High-fidelity multimodal generation",
-    },
-    {
-        "id": "gemma-4-31b-it",
-        "displayName": "Gemma 4 31B IT",
-        "description": "Open weights flagship text model",
-    },
-    {
-        "id": "gemma-4-26b-a4b-it",
-        "displayName": "Gemma 4 26B A4B IT",
-        "description": "Open weights instruction tuned model",
-    },
-    {
-        "id": "veo-3.1-generate-preview",
-        "displayName": "Veo 3.1",
-        "description": "Video generation preview model",
-    },
-    {
-        "id": "gemini-pro-latest",
-        "displayName": "Gemini Pro Latest",
-        "description": "Latest stable Gemini Pro alias",
-    },
-    {
-        "id": "gemini-flash-latest",
-        "displayName": "Gemini Flash Latest",
-        "description": "Latest stable Gemini Flash alias",
-    },
-    {
-        "id": "gemini-flash-lite-latest",
-        "displayName": "Gemini Flash-Lite Latest",
-        "description": "Latest stable Gemini Flash Lite alias",
-    },
-    {
-        "id": "gemini-3.8-flash-tts",
-        "displayName": "Gemini 3.8 Flash TTS",
-        "description": "Text to speech audio generation model",
-    },
-    {
-        "id": "gemini-2.5-flash-preview-tts",
-        "displayName": "Gemini 2.5 Flash Preview TTS",
-        "description": "Gemini 2.5 TTS voice synthesis model",
-    },
-    {
-        "id": "gemini-omni-1.1-flash",
-        "displayName": "Gemini Omni 1.1 Flash",
-        "description": "Omni multimodal text and video generation model",
-    },
-    {
-        "id": "gemini-decision-1",
-        "displayName": "Gemini Decision 1",
-        "description": "Calibrated multimodal decision model for yes/no, choice, and score questions",
-        "category": "decision",
-        "inputTokenLimit": 262144,
-        "outputTokenLimit": 1,
-        "supportedGenerationMethods": ["createDecision"],
-    },
-    {
-        "id": "gemini-decision-2",
-        "displayName": "Gemini Decision 2",
-        "description": "Frontier calibrated multimodal decision model for yes/no, choice, and rubric questions",
-        "category": "decision",
-        "inputTokenLimit": 262144,
-        "outputTokenLimit": 1,
-        "supportedGenerationMethods": ["createDecision"],
-    },
+__all__ = [
+    "ModelDiscoveryService",
+    "model_discovery",
 ]
 
 
@@ -314,8 +145,8 @@ class ModelDiscoveryService:
                         if cdict:
                             seen_tiers.add(t_key)
                             candidates.append((cdict, acc.auth_user or "0", t_key))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("扫描账号凭据用于模型发现失败: %s", exc)
                 if not candidates:
                     auth_file = (
                         getattr(session, "_auth_file", None)
@@ -342,53 +173,48 @@ class ModelDiscoveryService:
             if candidates:
                 merged_by_id: dict[str, dict[str, object]] = {}
                 first_quota_cred: tuple[dict[str, str], str, str] | None = None
-                try:
 
-                    async def _fetch_candidate(
-                        cdict: dict[str, str], u_idx: str, tier_val: str
-                    ) -> tuple[
-                        tuple[dict[str, str], str, str], list[dict[str, object]]
-                    ]:
+                async def _fetch_candidate(
+                    cdict: dict[str, str], u_idx: str, tier_val: str
+                ) -> tuple[tuple[dict[str, str], str, str], list[dict[str, object]]]:
+                    try:
+                        return (
+                            (cdict, u_idx, tier_val),
+                            await self._fetch_via_http(cdict, u_idx, tier=tier_val),
+                        )
+                    except Exception as e:
+                        logger.debug("拉取模型列表失败 (tier=%s): %s", tier_val, e)
+                        return (cdict, u_idx, tier_val), []
+
+                batch_results = await asyncio.gather(
+                    *(_fetch_candidate(c, u, t) for c, u, t in candidates)
+                )
+                for cred, fetched in batch_results:
+                    if not fetched:
+                        continue
+                    if first_quota_cred is None:
+                        first_quota_cred = cred
+                    for m in fetched:
+                        mid = str(m.get("id") or "")
+                        if mid and mid not in merged_by_id:
+                            merged_by_id[mid] = m
+                if merged_by_id:
+                    models = list(merged_by_id.values())
+                    self._cached_models = models
+                    self._rebuild_model_index()
+                    self._last_fetched_at = time.time()
+                    self._is_fallback = False
+                    logger.info("已更新上游模型列表: count=%d", len(models))
+                    if first_quota_cred is not None:
                         try:
-                            return (
-                                (cdict, u_idx, tier_val),
-                                await self._fetch_via_http(cdict, u_idx, tier=tier_val),
+                            await self._fetch_quota_models_via_http(
+                                first_quota_cred[0],
+                                first_quota_cred[1],
+                                tier=first_quota_cred[2],
                             )
-                        except Exception as e:
-                            logger.debug("拉取模型列表失败 (tier=%s): %s", tier_val, e)
-                            return (cdict, u_idx, tier_val), []
-
-                    batch_results = await asyncio.gather(
-                        *(_fetch_candidate(c, u, t) for c, u, t in candidates)
-                    )
-                    for cred, fetched in batch_results:
-                        if not fetched:
-                            continue
-                        if first_quota_cred is None:
-                            first_quota_cred = cred
-                        for m in fetched:
-                            mid = str(m.get("id") or "")
-                            if mid and mid not in merged_by_id:
-                                merged_by_id[mid] = m
-                    if merged_by_id:
-                        models = list(merged_by_id.values())
-                        self._cached_models = models
-                        self._rebuild_model_index()
-                        self._last_fetched_at = time.time()
-                        self._is_fallback = False
-                        logger.info("已更新上游模型列表: count=%d", len(models))
-                        if first_quota_cred is not None:
-                            try:
-                                await self._fetch_quota_models_via_http(
-                                    first_quota_cred[0],
-                                    first_quota_cred[1],
-                                    tier=first_quota_cred[2],
-                                )
-                            except Exception as qe:
-                                logger.debug("拉取配额分组列表失败: %s", qe)
-                        return models
-                finally:
-                    await self.close()
+                        except Exception as qe:
+                            logger.debug("拉取配额分组列表失败: %s", qe)
+                    return models
             if not self._cached_models:
                 self._cached_models = [dict(m) for m in _FALLBACK_MODELS]
                 self._rebuild_model_index()
@@ -458,7 +284,7 @@ class ModelDiscoveryService:
 
     def is_model_allowed_for_tier(self, model_id: str, tier: str | None) -> bool:
         """根据 config.yaml 付费规则以及缓存的 ListModels accessModes 判断指定订阅等级是否可访问该模型。"""
-        from aistudio_api.infrastructure.account.cookie_parser import (
+        from aistudio_api.infrastructure.account.benefit_tier import (
             normalize_benefit_tier,
         )
 
@@ -503,13 +329,6 @@ class ModelDiscoveryService:
             if isinstance(codes, list) and 20 in codes:
                 return True
         return False
-
-    def get_required_tier(self, model_id: str) -> str:
-        """获取目标模型所需的最低账号层级（兼容现有单层级调用）。"""
-        tiers = self.get_required_tiers(model_id)
-        if not tiers:
-            return "Free"
-        return tiers[0]
 
     def get_required_tiers(self, model_id: str) -> list[str]:
         """获取目标模型所允许调用的账号层级列表（由 upstream accessModes 与 config.yaml 共同驱动）。"""
@@ -577,46 +396,10 @@ class ModelDiscoveryService:
 
     def _parse_quota_models(self, raw_data: object) -> dict[str, str]:
         """解析 ListQuotaModels 响应，建立 model_id <-> quota_family 映射。"""
-        if (
-            not isinstance(raw_data, list)
-            or not raw_data
-            or not isinstance(raw_data[0], list)
-        ):
-            return {}
-
-        family_map: dict[str, str] = {}
-        for entry in raw_data[0]:
-            if (
-                not isinstance(entry, list)
-                or not entry
-                or not isinstance(entry[0], str)
-            ):
-                continue
-            family_id = entry[0].strip().lower()
-            if not family_id:
-                continue
-            raw_instances = (
-                entry[4] if len(entry) > 4 and isinstance(entry[4], list) else []
-            )
-            for inst in raw_instances:
-                if (
-                    not isinstance(inst, list)
-                    or not inst
-                    or not isinstance(inst[0], str)
-                ):
-                    continue
-                clean_id = inst[0].strip().removeprefix("models/").lower()
-                if clean_id:
-                    family_map[clean_id] = family_id
+        family_map, family_members = _wire_parse_quota_models(raw_data)
         if family_map:
-            # 由最终归属重建成员，合并重复家族并移除跨家族的过期关联。
-            family_members_lists: dict[str, list[str]] = {}
-            for model_id, family_id in family_map.items():
-                family_members_lists.setdefault(family_id, []).append(model_id)
             self._quota_family_map = family_map
-            self._quota_family_members = {
-                fam: tuple(members) for fam, members in family_members_lists.items()
-            }
+            self._quota_family_members = family_members
             logger.debug(
                 "已同步上游配额分组: families=%d, models=%d",
                 len(self._quota_family_members),
@@ -626,187 +409,7 @@ class ModelDiscoveryService:
 
     def _parse_raw_models(self, raw_data: object) -> list[dict[str, object]]:
         """解析 Google ListModels 的原始 protobuf 数组结构。"""
-        if (
-            not isinstance(raw_data, list)
-            or not raw_data
-            or not isinstance(raw_data[0], list)
-        ):
-            return []
-
-        models: list[dict[str, object]] = []
-        for item in raw_data[0]:
-            if not isinstance(item, list) or not item or not isinstance(item[0], str):
-                continue
-            raw_id = item[0]  # e.g. "models/gemini-3.7-flash"
-            model_id = raw_id.replace("models/", "")
-            version = (
-                str(item[2]).strip()
-                if len(item) > 2 and isinstance(item[2], str) and item[2].strip()
-                else "001"
-            )
-            display_name = (
-                item[3]
-                if len(item) > 3 and isinstance(item[3], str) and item[3].strip()
-                else model_id
-            )
-            description = item[4] if len(item) > 4 and isinstance(item[4], str) else ""
-            input_token_limit = (
-                item[5] if len(item) > 5 and isinstance(item[5], (int, float)) else 0
-            )
-            output_token_limit = (
-                item[6] if len(item) > 6 and isinstance(item[6], (int, float)) else 0
-            )
-            methods = item[7] if len(item) > 7 and isinstance(item[7], list) else []
-            supported_methods = [str(m) for m in methods if isinstance(m, str)]
-            temperature = (
-                float(item[8])
-                if len(item) > 8
-                and isinstance(item[8], (int, float))
-                and not isinstance(item[8], bool)
-                else 1.0
-            )
-            top_p = (
-                float(item[9])
-                if len(item) > 9
-                and isinstance(item[9], (int, float))
-                and not isinstance(item[9], bool)
-                else 0.95
-            )
-            top_k = (
-                int(item[10])
-                if len(item) > 10
-                and isinstance(item[10], (int, float))
-                and not isinstance(item[10], bool)
-                else 64
-            )
-            aliases = _extract_model_aliases(item[56]) if len(item) > 56 else []
-            capability_codes = _extract_int_list(item[64]) if len(item) > 64 else []
-            capabilities = [
-                MODEL_CAPABILITY_NAMES[c]
-                for c in capability_codes
-                if c in MODEL_CAPABILITY_NAMES
-            ]
-            default_thinking_level: int | None = None
-            thinking_levels: list[int] = []
-            if len(item) > 71 and isinstance(item[71], list):
-                t_cfg = item[71]
-                if (
-                    len(t_cfg) > 5
-                    and isinstance(t_cfg[5], int)
-                    and not isinstance(t_cfg[5], bool)
-                ):
-                    default_thinking_level = t_cfg[5]
-                if len(t_cfg) > 6:
-                    thinking_levels = _extract_int_list(t_cfg[6])
-            paid = bool(len(item) > 77 and item[77] == 2)
-            interaction_cfg = None
-            if len(item) > 78 and isinstance(item[78], list):
-                raw_ic = item[78]
-                interaction_cfg = {
-                    "background": bool(len(raw_ic) > 2 and raw_ic[2] == 1),
-                    "target": int(raw_ic[3])
-                    if len(raw_ic) > 3
-                    and isinstance(raw_ic[3], (int, float))
-                    and not isinstance(raw_ic[3], bool)
-                    else 0,
-                    "fallbackModel": str(raw_ic[5])
-                    if len(raw_ic) > 5 and isinstance(raw_ic[5], str)
-                    else "",
-                }
-            access_modes = _extract_int_list(item[82]) if len(item) > 82 else []
-
-            # 过滤支持内容生成、决策评估、实时语音或预测的模型
-            if not any(
-                m_str
-                in (
-                    "generateContent",
-                    "createDecision",
-                    "bidiGenerateContent",
-                    "predict",
-                )
-                or "generateContent" in m_str
-                or "createDecision" in m_str
-                for m_str in (str(m) for m in methods)
-            ) and not any(
-                kw in model_id
-                for kw in ("image", "veo", "lyria", "omni", "tts", "decision", "live")
-            ):
-                continue
-            voices: list[str] = []
-            if len(item) > 66 and isinstance(item[66], list):
-                for v_row in item[66]:
-                    if (
-                        isinstance(v_row, list)
-                        and v_row
-                        and isinstance(v_row[0], str)
-                        and v_row[0].strip()
-                    ):
-                        voices.append(v_row[0].strip())
-
-            is_image = (
-                21 in capability_codes or "image" in model_id or "imagen" in model_id
-            )
-            is_video = (
-                20 in capability_codes
-                or "veo" in model_id
-                or "omni" in model_id
-                or "video" in model_id
-            )
-            is_audio = (
-                37 in capability_codes
-                or 53 in capability_codes
-                or "lyria" in model_id
-                or "tts" in model_id
-            )
-            category = "flagship"
-            if "createDecision" in supported_methods or "decision" in model_id:
-                category = "decision"
-            elif is_image:
-                category = "image"
-            elif is_video:
-                category = "video"
-            elif is_audio:
-                category = "audio"
-            elif "lite" in model_id or "8b" in model_id or "flash" in model_id:
-                category = "flash"
-            elif "gemma" in model_id:
-                category = "gemma"
-
-            models.append(
-                {
-                    "id": model_id,
-                    "name": raw_id,
-                    "version": version,
-                    "displayName": display_name,
-                    "description": description,
-                    "category": category,
-                    "inputTokenLimit": int(input_token_limit),
-                    "outputTokenLimit": int(output_token_limit),
-                    "supportedGenerationMethods": supported_methods
-                    or [
-                        "generateContent",
-                        "countTokens",
-                        "createCachedContent",
-                    ],
-                    "temperature": temperature,
-                    "topP": top_p,
-                    "topK": top_k,
-                    "aliases": aliases,
-                    "voices": voices,
-                    "capabilities": capabilities,
-                    "capabilityCodes": capability_codes,
-                    "defaultThinkingLevel": default_thinking_level,
-                    "thinkingLevels": thinking_levels,
-                    "paid": paid,
-                    "accessModes": access_modes,
-                    "interactionConfig": interaction_cfg,
-                    "is_image_model": is_image,
-                    "is_video_model": is_video,
-                    "is_audio_model": is_audio,
-                }
-            )
-
-        return models
+        return _wire_parse_raw_models(raw_data)
 
 
 # 单例实例

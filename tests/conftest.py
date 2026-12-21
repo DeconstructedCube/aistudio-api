@@ -6,6 +6,11 @@ import pytest
 
 _TEST_DEFAULT_CONFIG = """
 api_keys: []
+logging:
+  level: INFO
+  dump_requests: false
+  dump_to_file: false
+  dump_dir: dumps
 model_defaults:
   drop_unsupported_params: false
   profiles:
@@ -13,7 +18,17 @@ model_defaults:
       match:
         contains:
           - image
+          - imagen
       is_image_model: true
+      disable_safety_settings: true
+    - name: video_models
+      match:
+        prefixes:
+          - veo-
+        contains:
+          - veo
+          - omni
+          - video
       disable_safety_settings: true
     - name: gemma_models
       match:
@@ -24,6 +39,7 @@ model_defaults:
         Hate: 5
         Sexually Explicit: 5
         Dangerous Content: 5
+    # Note: unit tests expect drop_unsupported_params omitted here (differs from production defaults/config.yaml).
     - name: gemini_models
       match:
         prefixes:
@@ -36,10 +52,10 @@ model_defaults:
   models: {}
 paid_model_rules:
   ultra_required:
-    contains: ["veo", "ultra"]
+    contains: ["veo", "ultra", "omni", "carbon"]
     required_tiers: ["Ultra", "Ultra_20X"]
   pro_required:
-    contains: ["neon", "gemini-4", "image", "imagen"]
+    contains: ["neon", "image", "imagen", "gemini-3.1-pro"]
     required_tiers: ["Pro", "Ultra", "Ultra_20X"]
 rotator:
   max_retries: 5
@@ -59,51 +75,143 @@ rotator:
     rate_limited_drip_extended: 600
 tier_quotas:
   Free:
+    hydrogen_models:
+      match:
+        contains: ["hydrogen", "helium"]
+      daily_limit: 50
+      daily_token_limit: 10000000
     flash_models:
       match:
         contains: ["flash"]
-      daily_limit: 100
+      daily_limit: 50
+      daily_token_limit: 5000000
+    decision_models:
+      match:
+        contains: ["decision"]
+      daily_limit: 200
     pro_models:
       match:
         contains: ["pro"]
       daily_limit: 10
     default_limit: 20
+  Plus:
+    hydrogen_models:
+      match:
+        contains: ["hydrogen", "helium"]
+      daily_limit: 50
+      daily_token_limit: 10000000
+    flash_models:
+      match:
+        contains: ["flash"]
+      daily_limit: 100
+      daily_token_limit: 10000000
+    decision_models:
+      match:
+        contains: ["decision"]
+      daily_limit: 300
+    pro_models:
+      match:
+        contains: ["pro"]
+      daily_limit: 30
+    default_limit: 50
   Pro:
+    hydrogen_models:
+      match:
+        contains: ["hydrogen", "helium"]
+      daily_limit: 100
+      daily_token_limit: 25000000
     neon_models:
       match:
-        contains: ["neon", "gemini-4"]
+        contains: ["neon"]
+      daily_limit: 50
+      daily_token_limit: 15000000
+    image_models:
+      match:
+        contains: ["image", "imagen"]
       daily_limit: 50
     flash_models:
       match:
         contains: ["flash"]
       daily_limit: 150
+      daily_token_limit: 25000000
+    decision_models:
+      match:
+        contains: ["decision"]
+      daily_limit: 500
     pro_models:
       match:
         contains: ["pro"]
       daily_limit: 50
-    image_models:
-      match:
-        contains: ["image"]
-      daily_limit: 50
-    default_limit: 100
+      daily_token_limit: 13000000
+    default_limit: 50
   Ultra:
+    hydrogen_models:
+      match:
+        contains: ["hydrogen", "helium"]
+      daily_limit: 200
     neon_models:
       match:
-        contains: ["neon", "gemini-4"]
-      daily_limit: 250
+        contains: ["neon"]
+      daily_limit: 200
+    carbon_models:
+      match:
+        contains: ["carbon"]
+      daily_limit: 200
+    image_models:
+      match:
+        contains: ["image", "imagen"]
+      daily_limit: 200
+    video_models:
+      match:
+        contains: ["veo"]
+      daily_limit: 50
     flash_models:
       match:
         contains: ["flash"]
-      daily_limit: 1500
+      daily_limit: 200
+    decision_models:
+      match:
+        contains: ["decision"]
+      daily_limit: 1000
     pro_models:
       match:
         contains: ["pro"]
-      daily_limit: 250
+      daily_limit: 100
+    default_limit: 200
+  Ultra_20X:
+    hydrogen_models:
+      match:
+        contains: ["hydrogen", "helium"]
+      daily_limit: 200
+    neon_models:
+      match:
+        contains: ["neon"]
+      daily_limit: 200
+    carbon_models:
+      match:
+        contains: ["carbon"]
+      daily_limit: 200
     image_models:
       match:
-        contains: ["image"]
-      daily_limit: 250
-    default_limit: 500
+        contains: ["image", "imagen"]
+      daily_limit: 200
+    video_models:
+      match:
+        contains: ["veo"]
+      daily_limit: 50
+    flash_models:
+      match:
+        contains: ["flash"]
+      daily_limit: 200
+    decision_models:
+      match:
+        contains: ["decision"]
+      daily_limit: 1000
+    pro_models:
+      match:
+        contains: ["pro"]
+      daily_limit: 100
+    default_limit: 200
   overrides: {}
 account_presets:
   - id: preset_all
@@ -112,10 +220,16 @@ account_presets:
     action: enable_all
     is_system: true
   - id: preset_paid_only
-    name: 纯高阶付费池 (Pro/Ultra)
-    description: 仅激活 Pro 与 Ultra 等级账号，全力保障付费模型调用
+    name: 纯高阶付费池 (Plus/Pro/Ultra)
+    description: 仅激活具有付费权益的账号，全力保障高阶模型调用
     action: filter_tier
-    target_tiers: ["Pro", "Ultra"]
+    target_tiers: ["Plus", "Pro", "Ultra", "Ultra_20X"]
+    is_system: true
+  - id: preset_ultra_only
+    name: 旗舰专属池 (Ultra 独占)
+    description: 仅激活 Ultra 顶级算力账号，保障最顶尖模型调用
+    action: filter_tier
+    target_tiers: ["Ultra", "Ultra_20X"]
     is_system: true
   - id: preset_free_only
     name: 纯免费节能池 (Free)
@@ -159,13 +273,24 @@ def isolate_test_config(monkeypatch, _shared_test_env):
     monkeypatch.setenv("AISTUDIO_ROTATOR_STATE_FILE", str(rotator_file))
     monkeypatch.setenv("AISTUDIO_CALL_HISTORY_FILE", str(history_file))
     from aistudio_api.application.call_history import call_history_store
-    from aistudio_api.infrastructure.account.cookie_parser import invalidate_meta_cache
+    from aistudio_api.infrastructure.account.credential_cache import (
+        invalidate_auth_cookie_cache,
+        invalidate_meta_cache,
+    )
+    from aistudio_api.infrastructure.config import invalidate_config_cache
+    from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
 
     call_history_store.clear(persist=False)
     invalidate_meta_cache()
+    invalidate_auth_cookie_cache()
+    invalidate_config_cache()
+    model_discovery.invalidate_cache()
     yield
     call_history_store.clear(persist=False)
     invalidate_meta_cache()
+    invalidate_auth_cookie_cache()
+    invalidate_config_cache()
+    model_discovery.invalidate_cache()
     if stats_file.exists():
         stats_file.unlink()
     if rotator_file.exists():

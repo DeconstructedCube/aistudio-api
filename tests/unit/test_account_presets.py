@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from aistudio_api.infrastructure.account.account_store import (
-    AccountPreset,
-    AccountStore,
-)
+from aistudio_api.infrastructure.account.account_models import AccountPreset
+from aistudio_api.infrastructure.account.account_store import AccountStore
 
 
 def test_account_enabled_and_group_persistence(tmp_path):

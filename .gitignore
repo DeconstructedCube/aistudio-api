@@ -1,42 +1,68 @@
+# Python bytecode, packaging & virtualenvs
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+*.egg-info/
 .venv/
 venv/
 dist/
 build/
-*.egg-info/
 
-/data/
-/tmp/
-stream_response.txt
-dumps/
-.vscode/
-!docs/BOTGUARD_VERIFICATION_CHAIN.md
+# Test, lint & typecheck caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pyright_cache/
+.coverage
+coverage/
+htmlcov/
+
+# Environment & secrets
 .env
+.env.*
+!.env.example
 uv.toml
 .uv.toml
 uv.lock
-/test_*
-data2/
-.ai_memory
-.antigravitycli
-server-logs/
+
+# Local runtime config (tracked template lives at defaults/config.yaml)
+/config.yaml
+
+# Runtime data, logs & debug artifacts
+/data/
+/tmp/
 /cache/
 db/
+dumps/
+server-logs/
+stream_response.txt
 *.log
 *.pid
+*.tmp
+/test_*
+
+# Editor & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.ai_memory
+.antigravitycli
+
+# Frontend dependencies & builds
 node_modules/
 web/node_modules/
 web/dist/
+*.tsbuildinfo
 
 # Repomix outputs
 repomix-output.*
 repomix.config.*
 
-# waa-signer binary & cache
+# waa-signer binaries & dependency cache
 waa-signer/bin/
 waa-signer/.deps/
-
+waa-signer/waa-signer
+waa-signer/waa-signer.exe
+debug-worker

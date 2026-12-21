@@ -11,6 +11,7 @@ export const useSystemStore = defineStore('system', () => {
   const resettingCooldown = ref(false)
   const switchingNext = ref(false)
   const health = ref<'checking' | 'online' | 'offline'>('checking')
+  const error = ref<string | null>(null)
 
   const totalRequests = computed(() => stats.value?.totals?.requests ?? 0)
   const totalRateLimited = computed(() => stats.value?.totals?.rate_limited ?? 0)
@@ -23,8 +24,9 @@ export const useSystemStore = defineStore('system', () => {
     loading.value = true
     try {
       stats.value = await systemApi.getStats()
-    } catch {
-      // ignore
+      error.value = null
+    } catch (err: unknown) {
+      error.value = err instanceof Error ? err.message : '获取统计信息失败'
     } finally {
       loading.value = false
     }
@@ -33,8 +35,9 @@ export const useSystemStore = defineStore('system', () => {
   async function fetchRotation() {
     try {
       rotation.value = await systemApi.getRotation()
-    } catch {
-      // ignore
+      error.value = null
+    } catch (err: unknown) {
+      error.value = err instanceof Error ? err.message : '获取轮换状态失败'
     }
   }
   async function checkHealth() {
@@ -83,6 +86,7 @@ export const useSystemStore = defineStore('system', () => {
     stats,
     rotation,
     loading,
+    error,
     resettingCooldown,
     switchingNext,
     totalRequests,

@@ -21,7 +21,8 @@ from aistudio_api.application.account_service import AccountService
 from aistudio_api.application.chat_service import NormalizedGeminiRequest
 from aistudio_api.domain.errors import SessionExpiredError
 from aistudio_api.domain.models import Candidate, ModelOutput
-from aistudio_api.infrastructure.account.account_store import AccountMeta, AccountStore
+from aistudio_api.infrastructure.account.account_models import AccountMeta
+from aistudio_api.infrastructure.account.account_store import AccountStore
 from aistudio_api.infrastructure.gateway.client import PreparedRequest
 from aistudio_api.infrastructure.gateway.session import GatewaySession, SessionContext
 
@@ -93,7 +94,7 @@ def _service(accounts: list[AccountMeta], active_id: str) -> MagicMock:
 
 
 def _bind_runtime(monkeypatch, service: MagicMock, client: MagicMock) -> list[str]:
-    from aistudio_api.infrastructure.account import cookie_parser
+    from aistudio_api.infrastructure.account import account_prober, credential_cache
 
     expired: list[str] = []
 
@@ -113,12 +114,12 @@ def _bind_runtime(monkeypatch, service: MagicMock, client: MagicMock) -> list[st
     monkeypatch.setattr(gemini, "record_rotator_event", MagicMock())
     monkeypatch.setattr(gemini, "normalize_gemini_request", _normalized)
     monkeypatch.setattr(
-        cookie_parser,
+        credential_cache,
         "load_cookies_from_auth_file",
         lambda _path: {"SID": "synthetic_sid", "__Secure-1PSIDTS": "synthetic_ts"},
     )
     monkeypatch.setattr(
-        cookie_parser,
+        account_prober,
         "probe_aistudio_session",
         AsyncMock(return_value=(False, "signed_out")),
     )
@@ -207,7 +208,11 @@ async def test_old_background_probe_cannot_expire_new_generation(
     monkeypatch, rotation_status
 ):
     from aistudio_api.application import account_rotator, account_service
-    from aistudio_api.infrastructure.account import account_store, cookie_parser
+    from aistudio_api.infrastructure.account import (
+        account_prober,
+        account_store,
+        credential_cache,
+    )
     from aistudio_api.infrastructure.waa import daemon
 
     account = _account("acc_a", "cookie_old")
@@ -256,9 +261,9 @@ async def test_old_background_probe_cannot_expire_new_generation(
     monkeypatch.setattr(account_rotator, "init_rotator", lambda _store: rotator)
     monkeypatch.setattr(app_module, "AIStudioClient", lambda: client)
     monkeypatch.setattr(
-        cookie_parser, "load_cookies_from_auth_file", lambda _path: dict(cookies)
+        credential_cache, "load_cookies_from_auth_file", lambda _path: dict(cookies)
     )
-    monkeypatch.setattr(cookie_parser, "probe_aistudio_session", probe)
+    monkeypatch.setattr(account_prober, "probe_aistudio_session", probe)
     # 只替换应用模块的引用，避免第三方模块在导入时捕获测试中的 sleep。
     monkeypatch.setattr(
         app_module,
@@ -402,7 +407,7 @@ async def test_stale_session_before_preparation_retries_without_auth_penalty(
 async def test_rotation_result_from_old_generation_is_ignored(
     monkeypatch, change_generation, stale_result
 ):
-    from aistudio_api.infrastructure.account import cookie_parser
+    from aistudio_api.infrastructure.account import account_prober
 
     account = _account("acc_a", "cookie_old")
     ctx = _context(account, "cookie_old")
@@ -410,7 +415,7 @@ async def test_rotation_result_from_old_generation_is_ignored(
     client = MagicMock()
     expired = _bind_runtime(monkeypatch, service, client)
     monkeypatch.setattr(
-        cookie_parser, "probe_aistudio_session", AsyncMock(return_value=(True, "ok"))
+        account_prober, "probe_aistudio_session", AsyncMock(return_value=(True, "ok"))
     )
 
     async def rotate(*_args, **_kwargs):
@@ -465,7 +470,10 @@ async def test_background_rotation_respects_cookie_generation_groups(
     monkeypatch, cookie_ids, expected_ids
 ):
     from aistudio_api.application import account_rotator, account_service
-    from aistudio_api.infrastructure.account import account_store, cookie_parser
+    from aistudio_api.infrastructure.account import (
+        account_store,
+        credential_cache,
+    )
     from aistudio_api.infrastructure.waa import daemon
 
     accounts = [_account("acc_a", cookie_ids[0]), _account("acc_b", cookie_ids[1])]
@@ -505,7 +513,7 @@ async def test_background_rotation_respects_cookie_generation_groups(
     monkeypatch.setattr(account_rotator, "init_rotator", lambda _store: rotator)
     monkeypatch.setattr(app_module, "AIStudioClient", lambda: client)
     monkeypatch.setattr(
-        cookie_parser, "load_cookies_from_auth_file", lambda _path: dict(cookies)
+        credential_cache, "load_cookies_from_auth_file", lambda _path: dict(cookies)
     )
     monkeypatch.setattr(
         app_module,

@@ -132,11 +132,10 @@ async def test_get_config_defaults_and_yaml_section_validation():
 def test_rotator_scores_token_exhaustion_alongside_request_count(tmp_path, monkeypatch):
     from unittest.mock import MagicMock
 
-    from aistudio_api.application.account_rotator import AccountRotator, AccountStats
-    from aistudio_api.infrastructure.account.account_store import (
-        AccountMeta,
-        AccountStore,
-    )
+    from aistudio_api.application.account_rotator import AccountRotator
+    from aistudio_api.application.rotator_stats import AccountStats
+    from aistudio_api.infrastructure.account.account_models import AccountMeta
+    from aistudio_api.infrastructure.account.account_store import AccountStore
     from aistudio_api.infrastructure.config import invalidate_config_cache
 
     cfg = tmp_path / "quota_cfg.yaml"

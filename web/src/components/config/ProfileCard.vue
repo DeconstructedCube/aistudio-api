@@ -3,11 +3,11 @@ import { ref } from 'vue'
 import type { ModelProfileItem } from './types.ts'
 import ConfigSwitch from './ConfigSwitch.vue'
 import ConfigInput from './ConfigInput.vue'
-import ConfigTagList from './ConfigTagList.vue'
+import MatchRulesEditor from './MatchRulesEditor.vue'
 import FieldHelpTip from './FieldHelpTip.vue'
 import ModelRuleFields from './ModelRuleFields.vue'
 import { useConfirm } from '@/composables/useConfirm.ts'
-import { ChevronDown, ChevronRight, Trash2, Layers } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Trash2 } from 'lucide-vue-next'
 
 const props = defineProps<{
   profile: ModelProfileItem
@@ -71,7 +71,7 @@ function updateField<K extends keyof ModelProfileItem>(key: K, val: ModelProfile
             </span>
             <span
               v-if="profile.is_image_model"
-              class="px-2 py-0.2 text-[10px] font-semibold rounded-full bg-purple-100 text-purple-800"
+              class="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-purple-100 text-purple-800"
             >
               生图模型规则
             </span>
@@ -135,40 +135,19 @@ function updateField<K extends keyof ModelProfileItem>(key: K, val: ModelProfile
       </div>
 
       <!-- Match Conditions -->
-      <div class="p-3.5 bg-gray-50/70 border border-gray-200/70 rounded-xl space-y-3">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2 text-xs font-bold text-gray-800">
-            <Layers class="w-4 h-4 text-brand-600" />
-            <span>模型匹配规则</span>
-          </div>
-          <FieldHelpTip schema-key="match.rules" />
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <ConfigTagList
-            :model-value="profile.match?.contains || []"
-            label="包含关键词"
-            description="如 image"
-            placeholder="输入关键词并按回车"
-            @update:model-value="updateField('match', { ...profile.match, contains: $event as string[] })"
-          />
-
-          <ConfigTagList
-            :model-value="profile.match?.prefixes || []"
-            label="前缀匹配"
-            description="如 gemini-, gemma-"
-            placeholder="输入前缀并按回车"
-            @update:model-value="updateField('match', { ...profile.match, prefixes: $event as string[] })"
-          />
-
-          <ConfigTagList
-            :model-value="profile.match?.exact || []"
-            label="精确匹配"
-            description="特定模型全称"
-            placeholder="输入完整模型名并按回车"
-            @update:model-value="updateField('match', { ...profile.match, exact: $event as string[] })"
-          />
-        </div>
-      </div>
+      <MatchRulesEditor
+        :contains="profile.match?.contains"
+        :prefixes="profile.match?.prefixes"
+        :exact="profile.match?.exact"
+        show-header
+        contains-label="包含关键词"
+        prefixes-label="前缀匹配"
+        exact-label="精确匹配"
+        contains-description="如 image"
+        prefixes-description="如 gemini-, gemma-"
+        exact-description="特定模型全称"
+        @update:field="(field, tags) => updateField('match', { ...profile.match, [field]: tags })"
+      />
 
       <ModelRuleFields
         :model-value="profile"

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import re
 
 from aistudio_api.domain.models import (
@@ -18,42 +17,24 @@ from aistudio_api.infrastructure.gateway.media_audio import (
     merge_audio_images,
     pcm_to_wav,
 )
+from aistudio_api.infrastructure.gateway.wire_part_parser import (
+    ResponsePart,
+    _coerce_code_execution_result_payload,
+    _coerce_executable_code_payload,
+    parse_response_part,
+)
 from aistudio_api.infrastructure.gateway.wire_spec import (
     WIRE_FINISH_REASON_CONTINUING,
 )
+from aistudio_api.infrastructure.gateway.wire_usage_parser import parse_chunk_usage
 from aistudio_api.infrastructure.utils.common import (
     decode_base64_images,
     extract_outer_json,
 )
 
-_ROLE_NAMES = frozenset({"model", "user", "system", "assistant"})
-
 WIRE_CHUNK_CANDIDATES_INDEX = 0
-WIRE_CHUNK_USAGE_INDEX = 2
 WIRE_CHUNK_PROMPT_FEEDBACK_INDEX = 1
 WIRE_RESPONSE_ID_INDEX = 7
-
-WIRE_PART_THOUGHT_LEAD_INDEX = 0
-WIRE_PART_TEXT_INDEX = 1
-WIRE_PART_INLINE_DATA_INDEX = 2
-WIRE_PART_FUNCTION_CALL_INDEX = 3
-WIRE_PART_FUNCTION_RESPONSE_INDEX = 4
-WIRE_PART_FILE_DATA_INDEX = 5
-WIRE_PART_EXECUTABLE_CODE_INDEX = 8
-WIRE_PART_CODE_EXECUTION_RESULT_INDEX = 9
-WIRE_PART_THOUGHT_FLAG_INDEX = 10
-WIRE_PART_FUNCTION_CALL_ALT_INDEX = 10
-WIRE_PART_FUNCTION_RESPONSE_ALT_INDEX = 11
-WIRE_PART_THOUGHT_ALT_FLAG_INDEX = 12
-WIRE_PART_THOUGHT_SIGNATURE_INDEX = 14
-WIRE_PART_VIDEO_METADATA_INDEX = 40
-
-WIRE_USAGE_PROMPT_TOKENS = 0
-WIRE_USAGE_VISIBLE_COMPLETION = 1
-WIRE_USAGE_TOTAL_TOKENS = 2
-WIRE_USAGE_CACHED_TOKENS = 3
-WIRE_USAGE_PROMPT_DETAILS = 4
-WIRE_USAGE_REASONING_TOKENS = 9
 
 WIRE_CANDIDATE_CONTENT = 0
 WIRE_CANDIDATE_FINISH_REASON = 1
@@ -175,445 +156,113 @@ def _iter_response_chunks(outer: object) -> list[list[object]]:
     return []
 
 
-class ResponsePart:
-    """Internal intermediate representation of a decoded wire part."""
+def _decode_inline_media_part(
+    part: ResponsePart,
+) -> tuple[list[GeneratedImage], list[CandidatePart]]:
+    """Decode an inline audio, video, or image part into media objects and CandidateParts."""
+    assert part.inline_data is not None
+    mime, raw_b64 = part.inline_data
+    try:
+        raw_bytes = base64.b64decode(raw_b64)
+    except Exception:
+        raw_bytes = b""
+    mime_lower = mime.lower()
+    vm_payload: dict[str, object] | None = (
+        {"video_metadata": part.video_metadata}
+        if part.video_metadata is not None
+        else None
+    )
+    kind = "reasoning_image" if part.thought else "image"
 
-    def __init__(
-        self,
-        text: str = "",
-        has_text: bool = False,
-        inline_data: tuple[str, str] | None = None,
-        file_data: dict[str, object] | None = None,
-        video_metadata: dict[str, object] | None = None,
-        thought: bool = False,
-        function_call: dict[str, object] | None = None,
-        function_response: dict[str, object] | None = None,
-        thought_signature: str = "",
-        executable_code: object | None = None,
-        code_execution_result: object | None = None,
-    ):
-        self.text = text
-        self.has_text = has_text
-        self.inline_data = inline_data
-        self.file_data = file_data
-        self.video_metadata = video_metadata
-        self.thought = thought
-        self.function_call = function_call
-        self.function_response = function_response
-        self.thought_signature = thought_signature
-        self.executable_code = executable_code
-        self.code_execution_result = code_execution_result
-
-
-def _parse_file_data_slot(raw_val: object) -> dict[str, object] | None:
-    if isinstance(raw_val, dict):
-        uri = raw_val.get("fileUri") or raw_val.get("file_uri")
-        if isinstance(uri, str) and uri:
-            out: dict[str, object] = {"fileUri": uri}
-            mime = raw_val.get("mimeType") or raw_val.get("mime_type")
-            if isinstance(mime, str) and mime:
-                out["mimeType"] = mime
-            return out
-        return None
-    if (
-        isinstance(raw_val, list)
-        and raw_val
-        and isinstance(raw_val[0], str)
-        and raw_val[0]
-    ):
-        out = {"fileUri": raw_val[0]}
-        if len(raw_val) > 1 and isinstance(raw_val[1], str) and raw_val[1]:
-            out["mimeType"] = raw_val[1]
-        return out
-    return None
-
-
-def _parse_video_metadata_slot(raw_val: object) -> dict[str, object] | None:
-    if not isinstance(raw_val, dict):
-        return None
-    out: dict[str, object] = {}
-    start = raw_val.get("startOffset") or raw_val.get("start_offset")
-    end = raw_val.get("endOffset") or raw_val.get("end_offset")
-    fps = raw_val.get("fps")
-    if isinstance(start, str) and start:
-        out["startOffset"] = start
-    if isinstance(end, str) and end:
-        out["endOffset"] = end
-    if isinstance(fps, (int, float)) and not isinstance(fps, bool):
-        out["fps"] = float(fps)
-    return out or None
-
-
-def _coerce_executable_code_payload(raw_val: object) -> dict[str, object] | None:
-    if raw_val is None:
-        return None
-    if isinstance(raw_val, dict):
-        code = str(raw_val.get("code") or "")
-        if not code:
-            return None
-        lang = str(raw_val.get("language") or "PYTHON")
-        payload: dict[str, object] = {"language": lang, "code": code}
-        if raw_val.get("id"):
-            payload["id"] = str(raw_val["id"])
-        return payload
-    if isinstance(raw_val, list) and len(raw_val) > 1 and isinstance(raw_val[1], str):
-        raw_lang = raw_val[0]
-        if raw_lang in (1, "1", "PYTHON", "python"):
-            lang = "PYTHON"
-        elif isinstance(raw_lang, str) and raw_lang.strip():
-            lang = raw_lang.strip()
+    if mime_lower.startswith("audio/"):
+        if mime_lower in ("audio/l16", "audio/pcm") or "rate=24000" in mime_lower:
+            wav_bytes = pcm_to_wav(raw_bytes, sample_rate=24000)
+            media = GeneratedImage(
+                mime="audio/wav",
+                data=wav_bytes,
+                size=len(wav_bytes),
+                thought_signature=part.thought_signature or "",
+            )
         else:
-            lang = "PYTHON"
-        payload = {"language": lang, "code": raw_val[1]}
-        if len(raw_val) > 2 and isinstance(raw_val[2], str) and raw_val[2]:
-            payload["id"] = raw_val[2]
-        return payload
-    if isinstance(raw_val, str) and raw_val:
-        return {"language": "PYTHON", "code": raw_val}
-    return None
+            media = GeneratedImage(
+                mime=mime,
+                data=raw_bytes,
+                size=len(raw_bytes),
+                thought_signature=part.thought_signature or "",
+            )
+        return [media], [
+            CandidatePart(
+                kind=kind,
+                thought=part.thought,
+                thought_signature=part.thought_signature,
+                image=media,
+                payload=vm_payload,
+            )
+        ]
 
-
-def _coerce_code_execution_result_payload(raw_val: object) -> dict[str, object] | None:
-    if raw_val is None:
-        return None
-    outcomes = {
-        1: "OUTCOME_OK",
-        2: "OUTCOME_FAILED",
-        3: "OUTCOME_DEADLINE_EXCEEDED",
-    }
-    if isinstance(raw_val, dict):
-        output = str(raw_val.get("output") or "")
-        raw_outcome = raw_val.get("outcome", "OUTCOME_OK")
-        outcome = (
-            outcomes.get(raw_outcome, str(raw_outcome))
-            if isinstance(raw_outcome, int)
-            else str(raw_outcome or "OUTCOME_OK")
+    if mime.startswith("video/"):
+        media = GeneratedImage(
+            mime=mime,
+            data=raw_bytes,
+            size=len(raw_bytes),
+            thought_signature=part.thought_signature or "",
         )
-        payload: dict[str, object] = {"outcome": outcome, "output": output}
-        if raw_val.get("id"):
-            payload["id"] = str(raw_val["id"])
-        return payload
-    if isinstance(raw_val, list) and len(raw_val) > 1 and isinstance(raw_val[1], str):
-        raw_outcome = raw_val[0]
-        outcome = (
-            outcomes.get(raw_outcome, str(raw_outcome))
-            if isinstance(raw_outcome, int)
-            else str(raw_outcome or "OUTCOME_OK")
+        return [media], [
+            CandidatePart(
+                kind=kind,
+                thought=part.thought,
+                thought_signature=part.thought_signature,
+                image=media,
+                payload=vm_payload,
+            )
+        ]
+
+    decoded = decode_base64_images([{"mime": mime, "data": raw_b64}])
+    decoded_images: list[GeneratedImage] = []
+    for img in decoded:
+        raw_b = img.get("bytes")
+        b_data = bytes(raw_b) if isinstance(raw_b, (bytes, bytearray)) else b""
+        decoded_images.append(
+            GeneratedImage(
+                mime=str(img.get("mime", "image/jpeg")),
+                data=b_data,
+                size=int(str(img.get("size", 0))),
+                thought_signature=part.thought_signature or "",
+            )
         )
-        payload = {"outcome": outcome, "output": raw_val[1]}
-        if len(raw_val) > 2 and isinstance(raw_val[2], str) and raw_val[2]:
-            payload["id"] = raw_val[2]
-        return payload
-    if isinstance(raw_val, str) and raw_val:
-        return {"outcome": "OUTCOME_OK", "output": raw_val}
-    return None
-
-
-def parse_response_part(raw_part: object) -> ResponsePart:
-    if not isinstance(raw_part, list):
-        return ResponsePart()
-
-    if len(raw_part) > 0 and isinstance(raw_part[0], list):
-        return ResponsePart()
-
-    if (
-        len(raw_part) == 2
-        and isinstance(raw_part[1], str)
-        and raw_part[1] in _ROLE_NAMES
-    ):
-        first = raw_part[0]
-        if isinstance(first, list) or (isinstance(first, str) and first in _ROLE_NAMES):
-            return ResponsePart()
-
-    thought = False
-    if len(raw_part) > WIRE_PART_THOUGHT_FLAG_INDEX and isinstance(
-        raw_part[WIRE_PART_THOUGHT_FLAG_INDEX], bool
-    ):
-        thought = raw_part[WIRE_PART_THOUGHT_FLAG_INDEX]
-    elif len(raw_part) > WIRE_PART_THOUGHT_LEAD_INDEX and isinstance(
-        raw_part[WIRE_PART_THOUGHT_LEAD_INDEX], bool
-    ):
-        thought = raw_part[WIRE_PART_THOUGHT_LEAD_INDEX]
-    elif (
-        len(raw_part) > WIRE_PART_THOUGHT_ALT_FLAG_INDEX
-        and raw_part[WIRE_PART_THOUGHT_ALT_FLAG_INDEX] == 1
-    ):
-        thought = True
-
-    inline_data = None
-    if (
-        len(raw_part) > WIRE_PART_INLINE_DATA_INDEX
-        and isinstance(raw_part[WIRE_PART_INLINE_DATA_INDEX], list)
-        and len(raw_part[WIRE_PART_INLINE_DATA_INDEX]) >= 2
-    ):
-        raw_inline = raw_part[WIRE_PART_INLINE_DATA_INDEX]
-        inline_data = (str(raw_inline[0]), str(raw_inline[1]))
-
-    file_data = (
-        _parse_file_data_slot(raw_part[WIRE_PART_FILE_DATA_INDEX])
-        if len(raw_part) > WIRE_PART_FILE_DATA_INDEX
-        else None
-    )
-    video_metadata = (
-        _parse_video_metadata_slot(raw_part[WIRE_PART_VIDEO_METADATA_INDEX])
-        if len(raw_part) > WIRE_PART_VIDEO_METADATA_INDEX
-        else None
-    )
-
-    function_call = _coerce_structural_payload(
-        raw_part[WIRE_PART_FUNCTION_CALL_INDEX]
-        if len(raw_part) > WIRE_PART_FUNCTION_CALL_INDEX
-        else None,
-        "functionCall",
-    )
-    if function_call is None and len(raw_part) > WIRE_PART_FUNCTION_CALL_ALT_INDEX:
-        function_call = _coerce_structural_payload(
-            raw_part[WIRE_PART_FUNCTION_CALL_ALT_INDEX], "functionCall"
+    parts = [
+        CandidatePart(
+            kind=kind,
+            thought=part.thought,
+            thought_signature=part.thought_signature,
+            image=media,
+            payload=vm_payload,
         )
-    thought_signature = (
-        raw_part[WIRE_PART_THOUGHT_SIGNATURE_INDEX]
-        if len(raw_part) > WIRE_PART_THOUGHT_SIGNATURE_INDEX
-        and isinstance(raw_part[WIRE_PART_THOUGHT_SIGNATURE_INDEX], str)
-        else ""
-    )
-    if function_call is not None:
-        if thought_signature:
-            function_call["thought_signature"] = thought_signature
-        raw = function_call.get("raw")
-        if isinstance(raw, list) and len(raw) > 2 and isinstance(raw[2], str):
-            function_call["call_id"] = raw[2]
+        for media in decoded_images
+    ]
+    return decoded_images, parts
 
-    function_response = _coerce_structural_payload(
-        raw_part[WIRE_PART_FUNCTION_RESPONSE_INDEX]
-        if len(raw_part) > WIRE_PART_FUNCTION_RESPONSE_INDEX
-        else None,
-        "functionResponse",
-    )
-    if (
-        function_response is None
-        and len(raw_part) > WIRE_PART_FUNCTION_RESPONSE_ALT_INDEX
-    ):
-        function_response = _coerce_structural_payload(
-            raw_part[WIRE_PART_FUNCTION_RESPONSE_ALT_INDEX], "functionResponse"
+
+def _apply_prompt_feedback(chunk: list[object], candidate: Candidate) -> None:
+    if len(chunk) <= WIRE_CHUNK_PROMPT_FEEDBACK_INDEX:
+        return
+    fb = chunk[WIRE_CHUNK_PROMPT_FEEDBACK_INDEX]
+    if not isinstance(fb, list):
+        return
+    block_code = coerce_int(fb[0]) if len(fb) > 0 else None
+    if block_code is not None and candidate.finish_reason in (None, 0):
+        candidate.finish_reason = _PROMPT_BLOCK_TO_FINISH_REASON.get(
+            block_code, block_code
         )
-
-    executable_code = (
-        raw_part[WIRE_PART_EXECUTABLE_CODE_INDEX]
-        if len(raw_part) > WIRE_PART_EXECUTABLE_CODE_INDEX
-        else None
-    )
-    code_execution_result = (
-        raw_part[WIRE_PART_CODE_EXECUTION_RESULT_INDEX]
-        if len(raw_part) > WIRE_PART_CODE_EXECUTION_RESULT_INDEX
-        else None
-    )
-    has_text = len(raw_part) > WIRE_PART_TEXT_INDEX and isinstance(
-        raw_part[WIRE_PART_TEXT_INDEX], str
-    )
-
-    return ResponsePart(
-        text=raw_part[WIRE_PART_TEXT_INDEX] if has_text else "",
-        has_text=has_text,
-        inline_data=inline_data,
-        file_data=file_data,
-        video_metadata=video_metadata,
-        thought=thought,
-        function_call=function_call,
-        function_response=function_response,
-        thought_signature=thought_signature,
-        executable_code=executable_code,
-        code_execution_result=code_execution_result,
-    )
-
-
-def _coerce_wire_payload(
-    raw_value: object, payload_type: str
-) -> dict[str, object] | None:
-    if raw_value is None:
-        return None
-    if isinstance(raw_value, dict):
-        dict_payload = dict(raw_value)
-        dict_payload.setdefault("type", payload_type)
-        return dict_payload
-    if isinstance(raw_value, list):
-        list_payload: dict[str, object] = {"type": payload_type, "raw": raw_value}
-        if raw_value and isinstance(raw_value[0], str):
-            list_payload["name"] = raw_value[0]
-        if len(raw_value) > 1:
-            second = raw_value[1]
-            if isinstance(second, dict):
-                list_payload["args"] = second
-            elif isinstance(second, list):
-                list_payload["args"] = _decode_wire_struct(second)
-            elif isinstance(second, str):
-                stripped = second.strip()
-                if stripped.startswith(("{", "[")):
-                    try:
-                        list_payload["args"] = json.loads(second)
-                    except json.JSONDecodeError:
-                        list_payload["arguments"] = second
-                else:
-                    list_payload["arguments"] = second
-            elif second is not None:
-                list_payload["args"] = second
-        if len(raw_value) > 2 and isinstance(raw_value[2], str):
-            list_payload["call_id"] = raw_value[2]
-        return list_payload
-    return {"type": payload_type, "raw": raw_value}
-
-
-def _coerce_structural_payload(
-    raw_value: object, payload_type: str
-) -> dict[str, object] | None:
-    if not isinstance(raw_value, (list, dict)):
-        return None
-    return _coerce_wire_payload(raw_value, payload_type)
-
-
-def _is_wire_value(val: object) -> bool:
-    if isinstance(val, list) and len(val) > 0:
-        return val[0] is None or (val[0] == 0 and len(val) == 1)
-    return False
-
-
-def _decode_wire_struct(raw_struct: object) -> dict[str, object]:
-    if isinstance(raw_struct, dict):
-        return raw_struct
-    if not isinstance(raw_struct, list) or not raw_struct:
-        return {}
-
-    if len(raw_struct) >= 2 and isinstance(raw_struct[0], str):
-        return {raw_struct[0]: _decode_wire_value(raw_struct[1])}
-    entries: list[object] = raw_struct
-    while (
-        len(entries) == 1
-        and isinstance(entries[0], list)
-        and not (len(entries[0]) >= 2 and isinstance(entries[0][0], str))
-    ):
-        entries = entries[0]
-
-    result: dict[str, object] = {}
-    for item in entries:
-        if isinstance(item, list) and len(item) >= 2 and isinstance(item[0], str):
-            result[item[0]] = _decode_wire_value(item[1])
-    return result
-
-
-def _decode_wire_list(raw_list: object) -> list[object]:
-    if not isinstance(raw_list, list) or not raw_list:
-        return []
-
+    if len(fb) > 1 and isinstance(fb[1], list) and not candidate.safety_ratings:
+        candidate.safety_ratings = fb[1]
     if (
-        len(raw_list) == 1
-        and isinstance(raw_list[0], list)
-        and not _is_wire_value(raw_list[0])
+        len(fb) > 2
+        and isinstance(fb[2], str)
+        and fb[2]
+        and not candidate.finish_message
     ):
-        items = raw_list[0]
-    else:
-        items = raw_list
-
-    return [_decode_wire_value(item) for item in items]
-
-
-def _decode_wire_value(value: object) -> object:
-    if not isinstance(value, list):
-        return value
-    if len(value) == 0:
-        return []
-    if len(value) == 1 and value[0] == 0:
-        return None
-    if (
-        len(value) >= 2
-        and isinstance(value[1], (int, float))
-        and not isinstance(value[1], bool)
-    ):
-        return value[1]
-    if len(value) >= 3 and isinstance(value[2], str):
-        return value[2]
-    if len(value) >= 4 and value[3] is not None:
-        if isinstance(value[3], bool):
-            return value[3]
-        if value[3] in (0, 1):
-            return bool(value[3])
-    if len(value) >= 5 and value[4] is not None:
-        return _decode_wire_struct(value[4])
-    if len(value) >= 6 and value[5] is not None:
-        return _decode_wire_list(value[5])
-    if len(value) >= 3 and value[2] is not None:
-        return value[2]
-    return [_decode_wire_value(item) for item in value]
-
-
-def parse_usage_metadata(raw_usage: object) -> dict[str, object]:
-    if not isinstance(raw_usage, list):
-        return {}
-    prompt_tokens = coerce_int(
-        raw_usage[WIRE_USAGE_PROMPT_TOKENS]
-        if len(raw_usage) > WIRE_USAGE_PROMPT_TOKENS
-        else None
-    )
-    visible_completion_tokens = coerce_int(
-        raw_usage[WIRE_USAGE_VISIBLE_COMPLETION]
-        if len(raw_usage) > WIRE_USAGE_VISIBLE_COMPLETION
-        else None
-    )
-    total_tokens = coerce_int(
-        raw_usage[WIRE_USAGE_TOTAL_TOKENS]
-        if len(raw_usage) > WIRE_USAGE_TOTAL_TOKENS
-        else None
-    )
-    cached_tokens = coerce_int(
-        raw_usage[WIRE_USAGE_CACHED_TOKENS]
-        if len(raw_usage) > WIRE_USAGE_CACHED_TOKENS
-        else None
-    )
-    reasoning_tokens = coerce_int(
-        raw_usage[WIRE_USAGE_REASONING_TOKENS]
-        if len(raw_usage) > WIRE_USAGE_REASONING_TOKENS
-        else None
-    )
-    completion_tokens = visible_completion_tokens
-    if isinstance(visible_completion_tokens, int) and isinstance(reasoning_tokens, int):
-        completion_tokens = visible_completion_tokens + reasoning_tokens
-    elif completion_tokens is None:
-        completion_tokens = reasoning_tokens
-    if (
-        total_tokens is None
-        and isinstance(prompt_tokens, int)
-        and isinstance(completion_tokens, int)
-    ):
-        total_tokens = prompt_tokens + completion_tokens
-    if (
-        prompt_tokens is None
-        and visible_completion_tokens is None
-        and total_tokens is None
-        and cached_tokens is None
-        and reasoning_tokens is None
-    ):
-        return {}
-    return {
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "total_tokens": total_tokens,
-        "cached_tokens": cached_tokens,
-        "prompt_tokens_details": (
-            raw_usage[WIRE_USAGE_PROMPT_DETAILS]
-            if len(raw_usage) > WIRE_USAGE_PROMPT_DETAILS
-            else None
-        ),
-        "completion_tokens_details": {
-            "reasoning_tokens": reasoning_tokens or 0,
-            "visible_tokens": visible_completion_tokens or 0,
-        },
-    }
-
-
-def parse_chunk_usage(chunk: object) -> dict[str, object]:
-    if not isinstance(chunk, list):
-        return {}
-    return parse_usage_metadata(
-        chunk[WIRE_CHUNK_USAGE_INDEX] if len(chunk) > WIRE_CHUNK_USAGE_INDEX else None
-    )
+        candidate.finish_message = fb[2]
 
 
 def parse_response_chunk(chunk: object) -> Candidate:
@@ -672,96 +321,10 @@ def parse_response_chunk(chunk: object) -> Candidate:
                 )
                 part_emitted_standalone_target = True
             if part.inline_data:
-                mime = part.inline_data[0]
-                raw_b64 = part.inline_data[1]
-                try:
-                    raw_bytes = base64.b64decode(raw_b64)
-                except Exception:
-                    raw_bytes = b""
-                mime_lower = mime.lower()
-                vm_payload: dict[str, object] | None = (
-                    {"video_metadata": part.video_metadata}
-                    if part.video_metadata is not None
-                    else None
-                )
-                if mime_lower.startswith("audio/"):
-                    if (
-                        mime_lower in ("audio/l16", "audio/pcm")
-                        or "rate=24000" in mime_lower
-                    ):
-                        wav_bytes = pcm_to_wav(raw_bytes, sample_rate=24000)
-                        media = GeneratedImage(
-                            mime="audio/wav",
-                            data=wav_bytes,
-                            size=len(wav_bytes),
-                            thought_signature=part.thought_signature or "",
-                        )
-                    else:
-                        media = GeneratedImage(
-                            mime=mime,
-                            data=raw_bytes,
-                            size=len(raw_bytes),
-                            thought_signature=part.thought_signature or "",
-                        )
-                    target_list = reasoning_images if part.thought else images
-                    target_list.append(media)
-                    ordered_parts.append(
-                        CandidatePart(
-                            kind="reasoning_image" if part.thought else "image",
-                            thought=part.thought,
-                            thought_signature=part.thought_signature,
-                            image=media,
-                            payload=vm_payload,
-                        )
-                    )
-                elif mime.startswith("video/"):
-                    media = GeneratedImage(
-                        mime=mime,
-                        data=raw_bytes,
-                        size=len(raw_bytes),
-                        thought_signature=part.thought_signature or "",
-                    )
-                    target_list = reasoning_images if part.thought else images
-                    target_list.append(media)
-                    ordered_parts.append(
-                        CandidatePart(
-                            kind="reasoning_image" if part.thought else "image",
-                            thought=part.thought,
-                            thought_signature=part.thought_signature,
-                            image=media,
-                            payload=vm_payload,
-                        )
-                    )
-                else:
-                    decoded = decode_base64_images([{"mime": mime, "data": raw_b64}])
-                    decoded_images: list[GeneratedImage] = []
-                    for img in decoded:
-                        raw_b = img.get("bytes")
-                        b_data = (
-                            bytes(raw_b)
-                            if isinstance(raw_b, (bytes, bytearray))
-                            else b""
-                        )
-                        decoded_images.append(
-                            GeneratedImage(
-                                mime=str(img.get("mime", "image/jpeg")),
-                                data=b_data,
-                                size=int(str(img.get("size", 0))),
-                                thought_signature=part.thought_signature or "",
-                            )
-                        )
-                    target_list = reasoning_images if part.thought else images
-                    target_list.extend(decoded_images)
-                    for media in decoded_images:
-                        ordered_parts.append(
-                            CandidatePart(
-                                kind="reasoning_image" if part.thought else "image",
-                                thought=part.thought,
-                                thought_signature=part.thought_signature,
-                                image=media,
-                                payload=vm_payload,
-                            )
-                        )
+                media_items, media_parts = _decode_inline_media_part(part)
+                target_list = reasoning_images if part.thought else images
+                target_list.extend(media_items)
+                ordered_parts.extend(media_parts)
                 part_emitted_standalone_target = True
             elif part.video_metadata is not None:
                 ordered_parts.append(
@@ -904,23 +467,7 @@ def parse_response_chunk(chunk: object) -> Candidate:
         ):
             candidate.continuation_token = raw_candidate[8]
 
-    if len(chunk) > WIRE_CHUNK_PROMPT_FEEDBACK_INDEX:
-        fb = chunk[WIRE_CHUNK_PROMPT_FEEDBACK_INDEX]
-        if isinstance(fb, list):
-            block_code = coerce_int(fb[0]) if len(fb) > 0 else None
-            if block_code is not None and candidate.finish_reason in (None, 0):
-                candidate.finish_reason = _PROMPT_BLOCK_TO_FINISH_REASON.get(
-                    block_code, block_code
-                )
-            if len(fb) > 1 and isinstance(fb[1], list) and not candidate.safety_ratings:
-                candidate.safety_ratings = fb[1]
-            if (
-                len(fb) > 2
-                and isinstance(fb[2], str)
-                and fb[2]
-                and not candidate.finish_message
-            ):
-                candidate.finish_message = fb[2]
+    _apply_prompt_feedback(chunk, candidate)
     return candidate
 
 
@@ -1007,40 +554,9 @@ def parse_text_output(raw: str) -> ModelOutput:
 
 
 __all__ = [
-    "WIRE_CANDIDATE_CONTENT",
-    "WIRE_CANDIDATE_FINISH_MESSAGE",
-    "WIRE_CANDIDATE_FINISH_REASON",
-    "WIRE_CANDIDATE_SAFETY_RATINGS",
-    "WIRE_CHUNK_CANDIDATES_INDEX",
-    "WIRE_CHUNK_PROMPT_FEEDBACK_INDEX",
-    "WIRE_CHUNK_USAGE_INDEX",
-    "WIRE_PART_CODE_EXECUTION_RESULT_INDEX",
-    "WIRE_PART_EXECUTABLE_CODE_INDEX",
-    "WIRE_PART_FILE_DATA_INDEX",
-    "WIRE_PART_FUNCTION_CALL_ALT_INDEX",
-    "WIRE_PART_FUNCTION_CALL_INDEX",
-    "WIRE_PART_FUNCTION_RESPONSE_ALT_INDEX",
-    "WIRE_PART_FUNCTION_RESPONSE_INDEX",
-    "WIRE_PART_INLINE_DATA_INDEX",
-    "WIRE_PART_TEXT_INDEX",
-    "WIRE_PART_THOUGHT_ALT_FLAG_INDEX",
-    "WIRE_PART_THOUGHT_FLAG_INDEX",
-    "WIRE_PART_THOUGHT_LEAD_INDEX",
-    "WIRE_PART_THOUGHT_SIGNATURE_INDEX",
-    "WIRE_PART_VIDEO_METADATA_INDEX",
     "WIRE_RESPONSE_ID_INDEX",
-    "WIRE_USAGE_CACHED_TOKENS",
-    "WIRE_USAGE_PROMPT_DETAILS",
-    "WIRE_USAGE_PROMPT_TOKENS",
-    "WIRE_USAGE_REASONING_TOKENS",
-    "WIRE_USAGE_TOTAL_TOKENS",
-    "WIRE_USAGE_VISIBLE_COMPLETION",
-    "ResponsePart",
     "is_terminal_wire_finish_reason",
     "is_upstream_policy_block_text",
-    "parse_chunk_usage",
     "parse_response_chunk",
-    "parse_response_part",
     "parse_text_output",
-    "parse_usage_metadata",
 ]

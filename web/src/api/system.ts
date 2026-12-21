@@ -94,7 +94,7 @@ export const systemApi = {
     })
   },
 
-  getCallRecords(params: CallRecordsQuery = {}): Promise<CallRecordsResponse> {
+  getCallRecords(params: CallRecordsQuery = {}, options: { signal?: AbortSignal } = {}): Promise<CallRecordsResponse> {
     const query = new URLSearchParams()
     if (params.limit !== undefined) query.set('limit', String(params.limit))
     if (params.offset !== undefined) query.set('offset', String(params.offset))
@@ -103,7 +103,9 @@ export const systemApi = {
     if (params.account_id) query.set('account_id', params.account_id)
     if (params.search) query.set('search', params.search)
     const qs = query.toString()
-    return request<CallRecordsResponse>(`/api/call-records${qs ? `?${qs}` : ''}`)
+    return request<CallRecordsResponse>(`/api/call-records${qs ? `?${qs}` : ''}`, {
+      signal: options.signal,
+    })
   },
 
   clearCallRecords(): Promise<{ ok: boolean; cleared: number }> {

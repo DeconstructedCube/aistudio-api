@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 from pathlib import Path
@@ -228,8 +229,7 @@ async def spa_navigation_middleware(
             "/api-keys",
         )
     )
-    is_accounts_spa = request.url.path in ("/accounts", "/accounts/")
-    if is_html_nav and (is_accounts_spa or not is_api) and index_html_path.is_file():
+    if is_html_nav and not is_api and await asyncio.to_thread(index_html_path.is_file):
         response = FileResponse(index_html_path)
         response.headers["Vary"] = "Accept"
         response.headers["Cache-Control"] = (
@@ -239,7 +239,7 @@ async def spa_navigation_middleware(
 
     response = await call_next(request)
 
-    if request.url.path.startswith(("/accounts", "/api/accounts")) or is_html_nav:
+    if request.url.path.startswith("/api/accounts") or is_html_nav:
         existing_vary = response.headers.get("Vary")
         if existing_vary:
             if "Accept" not in [v.strip() for v in existing_vary.split(",")]:

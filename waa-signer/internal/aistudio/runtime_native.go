@@ -102,21 +102,10 @@ func (worker *NativeWorker) prepareProof(ctx context.Context, request ProtectedR
 
 // ProofByDigest 直接使用给定的 SHA-256 digest 与页面提示词生成 fresh WAA proof 与公共头
 func (worker *NativeWorker) ProofByDigest(ctx context.Context, digest, page string) (string, http.Header, error) {
-	return worker.ProofByDigestWithMode(ctx, digest, page, false)
-}
-
-// ProofByDigestWithMode 生成 proof；run为真时模拟点击 Run 交互
-func (worker *NativeWorker) ProofByDigestWithMode(ctx context.Context, digest, page string, run bool) (string, http.Header, error) {
 	worker.operationMu.Lock()
 	defer worker.operationMu.Unlock()
 	worker.setPhase(WorkerBusy)
-	var proof string
-	var err error
-	if run && page != "" {
-		proof, err = worker.runtime.RunProof(ctx, digest, page)
-	} else {
-		proof, err = worker.runtime.Proof(ctx, digest, page)
-	}
+	proof, err := worker.runtime.Proof(ctx, digest, page)
 	var headers http.Header
 	if err == nil {
 		headers, err = worker.runtime.ProtocolHeaders(ctx)

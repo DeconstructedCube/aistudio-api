@@ -18,8 +18,8 @@
 
 `aistudio-api` 是 Google AI Studio 反向代理网关，提供原生 **Gemini API 兼容接口**（`/v1beta/...`）。
 
-- **Gemini 协议实现**：实现 Gemini 官方 `/v1beta/...` 接口规范（包含 thinking、multimodal、image-generation、function calling 等），不引入其他厂商的协议转译层。
-- **无浏览器 WAA 签名架构**：通过本地 `waa-signer` 子进程（嵌入式 SpiderMonkey 152 + Firefox 152 DOM 宿主）经 `stdin`/`stdout` 多路复用 NDJSON IPC 生成 `!proof` 令牌，配合 `httpx` HTTP/2 异步连接池直连 Google AI Studio。
+- **Gemini 协议实现**：实现 Gemini 官方 `/v1beta/...` 与 `/v1/...` 接口规范（包含 thinking、multimodal、image-generation、function calling、`countTokens`、`decisions`、`interactions`、`cachedContents`、`:predict` / `:predictLongRunning` + `/operations` 与 Gemini Live WebSocket），不引入其他厂商的协议转译层。
+- **无浏览器 WAA 签名与传输架构**：通过本地 `waa-signer` 子进程（嵌入式 SpiderMonkey 159 + Firefox 159 DOM 宿主）经 `stdin`/`stdout` 多路复用 NDJSON IPC 提供 `proof.mint` 与 `rpc.send`（Go uTLS + Firefox 159 ClientHello），并在禁用 IPC 传输时回退至 `httpx` HTTP/2 异步连接池（含 25s RFC 9113 PING 保活）。
 - **代码即事实标准（Code as Ground Truth）**：以通过测试验证的代码为准。当文档与代码逻辑不一致时，以代码为准并同步更新文档。
 - **接口契约优先（Contract over Brittle Mocks）**：测试应对齐公共接口契约，避免耦合私有属性。
 - **协议索引常量化（No Magic Numbers）**：Protobuf-over-JSON 数组下标统一定义为 `wire_spec.py` 中的具名常量或枚举。
@@ -44,7 +44,7 @@ bash start.sh
 
 - 前端位于 `web/` 目录，基于 Vite + Vue 3 + TypeScript + Tailwind CSS。
 - 依赖管理与构建使用 `bun`（`bun run dev`、`bun run build`、`bun run lint`、`bun run type-check`）。
-- 生产构建产物直接输出至 `src/aistudio_api/static/`，由 FastAPI 静态托管。
+- 生产构建产物输出至 `src/aistudio_api/static/`，由 FastAPI 托管（`Dockerfile` 内已集成 Bun 多阶段构建）。
 
 ### 2.3 常见排错
 
@@ -166,7 +166,7 @@ bash start.sh
 > 1. **原子化文件写入**：所有 JSON 状态文件（`registry.json`、`auth.json`、`meta.json`、`stats.json`、`rotator_state.json`）必须使用 `common.atomic_write_json`（写入临时文件后通过 `Path.replace` 替换），防止并发写入截断。
 > 2. **内存会话切换**：切换账号时，`GatewaySession` 直接加载目标账号的 Cookie 与 `auth_user` / `tier` 元数据并更新 `SessionContext`。
 > 3. **单请求独立快照签名**：每次请求根据 `contents` 计算 SHA-256 摘要，并调用 `WaaSigner` 生成新的一次性 `!` 前缀证明令牌，不跨请求复用。
-> 4. **403 阶梯自愈与代际隔离**：遇到 `The caller does not have permission` (403) 时，由 `Auth403RetryManager` 执行 5 级重试（第 1~2 次原地重放，第 3~4 次尝试 `RotateCookies` 轮换并 `forceRecreate` 冷重建 Worker 后重签，第 5 次切号故障转移），同时累加 `auth_errors`（调度惩罚权重 +200）。所有异步重试、轮换与写回操作均校验 `cookie_id` 代际（过期请求抛出 `StaleSessionError`），防止旧结果覆盖新导入凭据。
+> 4. **403 阶梯自愈与代际隔离**：遇到 `The caller does not have permission` (403) 时，由 `Auth403RetryManager`（`application/retry_executor.py`）执行 5 级重试（第 1~2 次原地重放，第 3 次尝试 `RotateCookies` 轮换并以 `forceRecreate=true` 冷重建 Worker 后重签，第 4 次再次重签，第 5 次携带 `forceRecreate=true` 切号故障转移），同时累加 `auth_errors`（调度惩罚权重 +200）。所有异步重试、轮换与写回操作均校验 `cookie_id` 代际（过期请求抛出 `StaleSessionError`），防止旧结果覆盖新导入凭据。
 > 5. **Cookie 过滤与轮换**：导入 Cookie 时通过 `DISCARDABLE_IMPORT_COOKIE_NAMES` 过滤遥测/设备绑定项（`OSID`、`__Secure-OSID`、`_ga`、`_gid`、`NID`、`AEC` 等）与非白名单 `__Host-*` 项；保留 `SIDCC`、`__Secure-1PSIDCC`、`__Secure-3PSIDCC`、`__Secure-1PSIDTS`、`__Secure-3PSIDTS` 等滚动会话凭据并每 7 分钟通过 `RotateCookies` 续期同步至同源兄弟账号；向上游发请求时通过 `MINIMAL_COOKIE_WHITELIST` 仅携带核心认证项。
 > 6. **接口路由与缓存控制**：账号管理 REST 接口位于 `/api/accounts`（兼容 `/accounts`），SPA 与 API 响应下发 `Vary: Accept` 与 `Cache-Control: no-store`。
 
@@ -180,17 +180,20 @@ aistudio-api/
 │   │   ├── types/                 # TypeScript 类型契约
 │   │   ├── stores/                # Pinia 状态管理
 │   │   ├── components/            # UI 与业务解耦组件
-│   │   ├── views/                 # 页面路由视图 (Dashboard, Accounts, Settings, Login)
+│   │   ├── views/                 # 页面路由视图 (Dashboard, Accounts, CallLogs, Settings, Login)
 │   │   └── router/                # Vue Router 路由与守卫
 │   └── vite.config.ts             # 构建配置 (输出至 src/aistudio_api/static)
 ├── src/aistudio_api/
-│   ├── api/                       # HTTP 接口层 (FastAPI)
+│   ├── api/                       # HTTP/WebSocket 接口层 (FastAPI)
 │   │   ├── app.py                 # 应用生命周期与静态托管
 │   │   ├── dependencies.py        # API Key 与 Token 鉴权注入
-│   │   ├── routes_gemini.py       # /v1beta/models/*:generateContent 路由
-│   │   ├── routes_models.py       # /v1beta/models 模型发现路由
+│   │   ├── middlewares.py         # 日志/转储与 SPA 导航中间件
+│   │   ├── routes_gemini.py       # /v1beta 与 /v1 的 generateContent/countTokens/decisions/interactions/cachedContents/predict 路由
+│   │   ├── routes_live.py         # Gemini Live BidiGenerateContent WebSocket 桥接路由
+│   │   ├── routes_models.py       # /v1beta/models 与 /v1/models 模型发现路由
 │   │   ├── routes_accounts.py     # 账号管理与探活路由
-│   │   ├── routes_system.py       # 监控指标、日志配置与 config.yaml 热重载路由
+│   │   ├── routes_system.py       # 监控指标、调用记录、日志配置与 config.yaml 热重载路由
+│   │   ├── sse.py                 # SSE 编码辅助工具
 │   │   ├── state.py               # 运行时全局单例容器 (RuntimeState)
 │   │   ├── schemas.py             # API 请求与校验模型
 │   │   ├── responses.py           # Gemini API 响应格式化辅助工具
@@ -198,20 +201,30 @@ aistudio-api/
 │   ├── application/               # 业务应用层
 │   │   ├── account_rotator.py     # 黏性账号调度器 (按模型记录 429 与太平洋午夜重置)
 │   │   ├── account_service.py     # 账号存储与激活上下文协调
-│   │   ├── api_service_gemini.py  # Gemini 请求生命周期与流式处理
 │   │   ├── account_orchestrator.py# _switch_lock 切号互斥与故障转移编排
-│   │   └── chat_service.py        # 消息规范化与多模态数据处理
+│   │   ├── api_service_gemini.py  # Gemini 请求生命周期与流式处理
+│   │   ├── background_tasks.py    # 定时等级刷新与 7 分钟 Cookie 轮换任务
+│   │   ├── cached_contents.py     # CachedContents 存储与请求展开
+│   │   ├── call_history.py        # 调用历史 JSONL 记录与查询 (call_history.jsonl)
+│   │   ├── chat_service.py        # 消息规范化与多模态数据处理
+│   │   ├── error_classifier.py    # 错误分类、冷却与 Gemini 错误映射
+│   │   ├── interactions_service.py# Interactions API 会话与流式编排
+│   │   ├── media_operations.py    # :predict / :predictLongRunning 与 /operations 任务存储
+│   │   ├── request_normalizers.py # Gemini 请求参数与 Schema 规范化
+│   │   └── retry_executor.py      # 403 阶梯自愈重试 (Auth403RetryManager) 与异常切号策略
 │   ├── domain/                    # 领域模型与异常定义
 │   │   ├── errors.py              # 业务异常定义 (AuthError, UsageLimitExceeded, TransportError 等)
 │   │   └── models.py              # 领域数据结构 (Candidate, ModelOutput 等)
 │   ├── infrastructure/            # 基础设施层
-│   │   ├── account/               # Cookie 解析、SAPISIDHASH 计算与凭据存储 (account_store, cookie_parser)
+│   │   ├── account/               # 订阅层级、Cookie 编解码、凭据缓存、探活与存储 (account_store, benefit_tier, cookie_codec, credential_cache, account_prober, cookie_sync, preset_store)
+│   │   ├── config/                # YAML 配置持久化与模型规则解析 (yaml_store, model_rules)
+│   │   ├── utils/                 # 原子写入、公共工具与日志/转储控制 (common, logger)
 │   │   ├── waa/                   # 本地 WAA IPC 证明客户端 (signer) 与子进程生命周期管理 (daemon)
-│   │   └── gateway/               # 会话管理 (session)、请求头大小写合并 (headers)、HTTP/2 传输层 (transport)、模型发现与默认规则 (model_discovery, model_defaults)、Wire 编解码与流式管道 (wire_spec, wire_types, wire_codec, wire_parser, stream_parser, streaming)
-├── waa-signer/                    # 本地 Go WAA IPC 签名器 (SpiderMonkey 152 + Firefox 152 DOM)
+│   │   └── gateway/               # 会话管理 (session)、请求头大小写合并 (headers)、IPC/HTTP2 传输层 (transport)、模型发现与默认规则 (model_discovery, model_defaults)、辅助解析与续写 (auxiliary_parser, continuation, interactions_rpc, media_audio, schema_encoder)、Wire 编解码与流式管道 (wire_spec, wire_types, wire_codec, wire_parser, stream_parser, streaming)
+├── waa-signer/                    # 本地 Go WAA IPC 签名器 (SpiderMonkey 159 + Firefox 159 DOM)
 │   ├── build.sh / build.bat / build.ps1 # 跨平台一键自动下载依赖与静态构建/测试脚本
-│   ├── cmd/waa-signer/main.go     # stdio NDJSON IPC 入口 (health, proof.mint, shutdown)
-│   └── internal/                  # WAA 解释器、SpiderMonkey CGO 绑定与网络栈
+│   ├── cmd/waa-signer/            # stdio NDJSON IPC 入口 (main.go, ipc.go, rpc_handlers.go, prompts_headers.go, cookie_match.go, pool.go: health, proof.mint, rpc.send, rpc.cancel, shutdown)
+│   └── internal/                  # WAA 解释器、SpiderMonkey CGO 绑定与 uTLS 网络栈
 ├── install.sh / start.sh          # Unix (Termux / Linux / macOS) 统一安装编译与启动入口
 ├── install.bat / start.bat        # Windows 统一安装编译与启动入口
 ├── scripts/
@@ -219,6 +232,7 @@ aistudio-api/
 │   ├── setup-env.ps1              # Windows PowerShell 环境初始化与依赖检查脚本
 │   ├── install.ps1                # Windows 统一安装编排脚本
 │   └── waa_vm_inspector.js        # WAA 虚拟机 AST 规格提取、五阶段符号反汇编与 Proof 解码 CLI 工具
+├── docs/
 │   ├── ARCHITECTURE.md            # 系统整体分层架构与并发控制设计
 │   ├── BOTGUARD_VERIFICATION_CHAIN.md # BotGuard 验证交互链路规范
 │   ├── WAA_VM_ARCHITECTURE.md     # WAA 字节码虚拟机 ISA、密钥派生、打分蜜罐与 TLV 签名协议规范

@@ -128,8 +128,6 @@ ignore = [
     "RUF002",    # Ambiguous unicode characters in docstrings (Chinese fullwidth punctuation)
     "RUF003",    # Ambiguous unicode characters in comments (Chinese fullwidth punctuation)
     "ASYNC109",  # Async function definition with a `timeout` parameter
-    "ASYNC230",  # Async functions opening files with blocking methods
-    "ASYNC240",  # Async functions performing blocking pathlib operations
 ]
 
 [tool.ruff.lint.isort]
@@ -138,7 +136,6 @@ combine-as-imports = true
 
 [tool.ruff.lint.per-file-ignores]
 "main.py" = ["E402"]
-"src/aistudio_api/infrastructure/account/account_store.py" = ["PTH"]
 "tests/**" = ["B018", "PTH", "ASYNC", "A001", "A002", "RET504", "TC001", "TC002", "TC003", "ARG"]
 
 [tool.ruff.format]

@@ -8,7 +8,6 @@ import type {
   ImportBundleRequest,
   ImportBundleResponse,
   AccountPreset,
-  CreatePresetRequest,
   SnapshotPresetRequest,
   ApplyPresetResponse,
 } from '@/types'
@@ -124,22 +123,8 @@ export const accountsApi = {
     return request<string[]>('/api/accounts/groups/list')
   },
 
-  batchToggleGroup(group: string, enabled: boolean): Promise<{ ok: boolean; count: number; group: string; enabled: boolean }> {
-    return request(`/api/accounts/groups/${encodeURIComponent(group)}/toggle`, {
-      method: 'POST',
-      body: JSON.stringify({ enabled }),
-    })
-  },
-
   listPresets(): Promise<AccountPreset[]> {
     return request<AccountPreset[]>('/api/accounts/presets/list')
-  },
-
-  createPreset(req: CreatePresetRequest): Promise<AccountPreset> {
-    return request<AccountPreset>('/api/accounts/presets', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    })
   },
 
   createSnapshotPreset(req: SnapshotPresetRequest): Promise<AccountPreset> {

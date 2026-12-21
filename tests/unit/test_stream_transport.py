@@ -155,10 +155,10 @@ async def test_http2_ping_keepalive_emits_ping_frame_on_idle_read_slice(monkeypa
     import httpcore
     from httpcore._async import http2 as hc_http2
 
-    from aistudio_api.infrastructure.gateway import transport as transport_mod
+    from aistudio_api.infrastructure.gateway import h2_keepalive
 
-    transport_mod._install_http2_ping_keepalive()
-    monkeypatch.setattr(transport_mod, "H2_PING_INTERVAL_SECONDS", 0.01)
+    h2_keepalive._install_http2_ping_keepalive()
+    monkeypatch.setattr(h2_keepalive, "H2_PING_INTERVAL_SECONDS", 0.01)
 
     read_calls = 0
     written_payloads: list[bytes] = []

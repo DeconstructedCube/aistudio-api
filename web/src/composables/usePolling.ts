@@ -72,8 +72,8 @@ function scheduleNext(task: ActiveTask) {
   if (task.timer || task.paused || task.disposed || (typeof document !== 'undefined' && document.hidden)) return
 
   let delay = task.intervalMs
-  if (task.failureCount > 1) {
-    delay = Math.min(task.intervalMs * Math.pow(1.5, task.failureCount - 1), task.maxBackoffMs)
+  if (task.failureCount >= 1) {
+    delay = Math.min(task.intervalMs * Math.pow(1.5, task.failureCount), task.maxBackoffMs)
   }
 
   task.timer = window.setTimeout(() => {
@@ -117,6 +117,12 @@ export function usePolling(
     running: false,
     failureCount: 0,
   }
+  const existingTask = activeTasks.get(taskId)
+  if (existingTask) {
+    existingTask.disposed = true
+    existingTask.paused = true
+    stopTaskTimer(existingTask)
+  }
   activeTasks.set(taskId, task)
 
   if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
@@ -150,7 +156,9 @@ export function usePolling(
     task.disposed = true
     task.paused = true
     stopTaskTimer(task)
-    activeTasks.delete(taskId)
+    if (activeTasks.get(taskId) === task) {
+      activeTasks.delete(taskId)
+    }
   })
 
   return handle

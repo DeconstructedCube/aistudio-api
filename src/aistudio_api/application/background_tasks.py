@@ -10,7 +10,11 @@ from typing import TYPE_CHECKING
 import httpx
 
 from aistudio_api.config import settings
-from aistudio_api.infrastructure.account import cookie_parser
+from aistudio_api.infrastructure.account import (
+    account_prober,
+    cookie_codec,
+    credential_cache,
+)
 from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
 from aistudio_api.infrastructure.utils.logger import get_logger
 
@@ -30,7 +34,7 @@ async def auto_refresh_tiers(
     force: bool = False,
 ) -> dict[str, int]:
     """Probe missing emails and stale (or all, when force=True) benefit tiers."""
-    from aistudio_api.infrastructure.account.account_store import (
+    from aistudio_api.infrastructure.account.account_models import (
         CURRENT_TIER_PROBE_VERSION,
     )
 
@@ -64,11 +68,11 @@ async def auto_refresh_tiers(
                 return
             async with sem:
                 try:
-                    cdict = cookie_parser.load_cookies_from_auth_file(apath)
+                    cdict = credential_cache.load_cookies_from_auth_file(apath)
                     if not cdict:
                         return
                     if not a.email:
-                        em = await cookie_parser.probe_account_email(
+                        em = await account_prober.probe_account_email(
                             cdict,
                             auth_user=a.auth_user or "0",
                             client=probe_client,
@@ -76,7 +80,7 @@ async def auto_refresh_tiers(
                         if em:
                             account_store.update_account_email(a.id, em)
                     old_tier = a.tier or "Free"
-                    probed_tier = await cookie_parser.probe_account_benefit_tier(
+                    probed_tier = await account_prober.probe_account_benefit_tier(
                         cdict,
                         auth_user=a.auth_user or "0",
                         client=probe_client,
@@ -169,11 +173,11 @@ async def cookie_rotation_loop(
                     apath = account_store.get_auth_path(acc.id)
                     if not apath:
                         continue
-                    cdict = cookie_parser.load_cookies_from_auth_file(apath)
+                    cdict = credential_cache.load_cookies_from_auth_file(apath)
                     if not cdict:
                         continue
                     cookie_id = acc.cookie_id or ""
-                    anchor = cookie_parser.compute_session_anchor(cdict)
+                    anchor = cookie_codec.compute_session_anchor(cdict)
                     if anchor:
                         session_key = (anchor, cookie_id)
                         if session_key in seen_anchors:
@@ -199,7 +203,7 @@ async def cookie_rotation_loop(
                     ):
                         continue
                     if status_code == 401:
-                        alive, _ = await cookie_parser.probe_aistudio_session(
+                        alive, _ = await account_prober.probe_aistudio_session(
                             cdict, client=rot_client
                         )
                         if not account_service.is_cookie_generation_current(
@@ -221,7 +225,7 @@ async def cookie_rotation_loop(
                         and after_ts
                         and before_ts == after_ts
                     ):
-                        alive, _ = await cookie_parser.probe_aistudio_session(
+                        alive, _ = await account_prober.probe_aistudio_session(
                             new_cdict if isinstance(new_cdict, dict) else cdict,
                             client=rot_client,
                         )
