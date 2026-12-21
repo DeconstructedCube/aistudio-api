@@ -4,6 +4,7 @@ import type { RotatorConfig } from './types.ts'
 import ConfigSelect from './ConfigSelect.vue'
 import FieldHelpTip from './FieldHelpTip.vue'
 import Button from '@/components/ui/Button.vue'
+import { deepClone } from '@/utils/clone.ts'
 import { Repeat, Shield, Timer, Plus, Trash2 } from 'lucide-vue-next'
 
 const props = defineProps<{
@@ -22,7 +23,7 @@ const STRATEGY_OPTIONS = [
 const newWeightTier = ref('')
 
 function cloneRotator(): RotatorConfig {
-  return JSON.parse(JSON.stringify(props.rotator || {})) as RotatorConfig
+  return deepClone(props.rotator || {})
 }
 
 function updateField<K extends keyof RotatorConfig>(key: K, value: RotatorConfig[K]) {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -83,12 +84,14 @@ class CachedContentStore:
 
     def __init__(self) -> None:
         self._items: dict[str, CachedContentEntry] = {}
+        self._lock = threading.RLock()
 
     def _prune_expired(self) -> None:
-        now = time.time()
-        expired = [k for k, v in self._items.items() if v.expire_time <= now]
-        for k in expired:
-            self._items.pop(k, None)
+        with self._lock:
+            now = time.time()
+            expired = [k for k, v in self._items.items() if v.expire_time <= now]
+            for k in expired:
+                self._items.pop(k, None)
 
     @staticmethod
     def _normalize_name(name: str) -> str:
@@ -110,36 +113,41 @@ class CachedContentStore:
         expire_time: str | None = None,
         token_count: int = 0,
     ) -> CachedContentEntry:
-        self._prune_expired()
-        if len(self._items) >= MAX_CACHED_ITEMS:
-            oldest = min(self._items.values(), key=lambda x: x.expire_time)
-            self._items.pop(oldest.name, None)
-        now = time.time()
-        norm_model = model if model.startswith("models/") else f"models/{model}"
-        name = f"cachedContents/{secrets.token_hex(12)}"
-        entry = CachedContentEntry(
-            name=name,
-            model=norm_model,
-            display_name=display_name,
-            contents=contents,
-            system_instruction=system_instruction,
-            tools=tools,
-            tool_config=tool_config,
-            token_count=token_count,
-            create_time=now,
-            update_time=now,
-            expire_time=_parse_expire_time(expire_time, ttl),
-        )
-        self._items[name] = entry
-        return entry
+        with self._lock:
+            self._prune_expired()
+            if len(self._items) >= MAX_CACHED_ITEMS:
+                oldest = min(self._items.values(), key=lambda x: x.expire_time)
+                self._items.pop(oldest.name, None)
+            now = time.time()
+            norm_model = model if model.startswith("models/") else f"models/{model}"
+            name = f"cachedContents/{secrets.token_hex(12)}"
+            entry = CachedContentEntry(
+                name=name,
+                model=norm_model,
+                display_name=display_name,
+                contents=contents,
+                system_instruction=system_instruction,
+                tools=tools,
+                tool_config=tool_config,
+                token_count=token_count,
+                create_time=now,
+                update_time=now,
+                expire_time=_parse_expire_time(expire_time, ttl),
+            )
+            self._items[name] = entry
+            return entry
 
     def get(self, name: str) -> CachedContentEntry | None:
-        self._prune_expired()
-        return self._items.get(self._normalize_name(name))
+        with self._lock:
+            self._prune_expired()
+            return self._items.get(self._normalize_name(name))
 
     def list_all(self) -> list[CachedContentEntry]:
-        self._prune_expired()
-        return sorted(self._items.values(), key=lambda x: x.create_time, reverse=True)
+        with self._lock:
+            self._prune_expired()
+            return sorted(
+                self._items.values(), key=lambda x: x.create_time, reverse=True
+            )
 
     def update(
         self,
@@ -148,16 +156,18 @@ class CachedContentStore:
         ttl: str | None = None,
         expire_time: str | None = None,
     ) -> CachedContentEntry | None:
-        entry = self.get(name)
-        if entry is None:
-            return None
-        entry.expire_time = _parse_expire_time(expire_time, ttl)
-        entry.update_time = time.time()
-        return entry
+        with self._lock:
+            entry = self.get(name)
+            if entry is None:
+                return None
+            entry.expire_time = _parse_expire_time(expire_time, ttl)
+            entry.update_time = time.time()
+            return entry
 
     def delete(self, name: str) -> bool:
-        self._prune_expired()
-        return self._items.pop(self._normalize_name(name), None) is not None
+        with self._lock:
+            self._prune_expired()
+            return self._items.pop(self._normalize_name(name), None) is not None
 
     def expand_into_request(
         self, req: GeminiGenerateContentRequest

@@ -1,3 +1,12 @@
+# Stage 0: Build Web Admin SPA with Bun
+FROM oven/bun:1-slim AS web-builder
+
+WORKDIR /build/web
+COPY web/package.json web/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY web/ ./
+RUN bun run build
+
 # Stage 1: Build native Go WAA signer daemon
 FROM golang:1.27-bookworm AS signer-builder
 
@@ -36,22 +45,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
-# Copy requirements first for better caching
-COPY requirements.txt .
+# Copy package metadata and source for single-source dependency installation
+COPY pyproject.toml main.py ./
+COPY src/ src/
+COPY --from=web-builder /build/src/aistudio_api/static/ /app/src/aistudio_api/static/
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+# Install Python runtime dependencies from pyproject.toml (single source of truth)
+RUN pip install --no-cache-dir .
 
-# Copy application code and default configuration template
 # Copy precompiled native WAA signer service from builder stage
 COPY --from=signer-builder /build/waa-signer/bin/waa-signer /app/waa-signer/bin/waa-signer
 RUN chmod +x /app/waa-signer/bin/waa-signer
 
-# Copy application code and default configuration template
-COPY src/ src/
-COPY main.py .
-COPY config.yaml /app/defaults/config.yaml
-COPY config.yaml /app/config.yaml
+COPY defaults/config.yaml /app/defaults/config.yaml
+COPY defaults/config.yaml /app/config.yaml
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 # Create necessary directories
 RUN mkdir -p /app/data /tmp

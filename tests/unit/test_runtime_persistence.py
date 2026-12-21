@@ -7,7 +7,8 @@ from unittest.mock import MagicMock
 
 from aistudio_api.api.state import RuntimeState
 from aistudio_api.application.account_rotator import AccountRotator
-from aistudio_api.infrastructure.account.account_store import AccountMeta, AccountStore
+from aistudio_api.infrastructure.account.account_models import AccountMeta
+from aistudio_api.infrastructure.account.account_store import AccountStore
 
 
 def test_model_stats_persistence(tmp_path, monkeypatch):

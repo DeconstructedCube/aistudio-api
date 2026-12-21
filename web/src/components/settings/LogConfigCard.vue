@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { systemApi } from '@/api/system.ts'
 import { useToastStore } from '@/stores/toast.ts'
-import type { SystemConfig } from '@/types/system.ts'
+import type { SystemConfig, UpdateLoggingConfigResponse } from '@/types/system.ts'
 import Button from '@/components/ui/Button.vue'
 import ConfigSelect from '@/components/config/ConfigSelect.vue'
 import ConfigSwitch from '@/components/config/ConfigSwitch.vue'
@@ -21,7 +21,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  saved: []
+  saved: [res: UpdateLoggingConfigResponse]
 }>()
 
 const toast = useToastStore()
@@ -42,7 +42,6 @@ watch(
     dumpDir.value = cfg.dump_dir || 'dumps'
     debugEnvActive.value = Boolean(cfg.debug_env_active)
   },
-  { deep: true },
 )
 
 const logLevels = [
@@ -67,7 +66,7 @@ async function handleSave() {
     dumpDir.value = res.dump_dir
     debugEnvActive.value = res.debug_env_active
     toast.success('日志配置已保存并生效')
-    emit('saved')
+    emit('saved', res)
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : '保存配置失败'
     toast.error(msg)

@@ -9,11 +9,13 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from aistudio_api.api.routes_accounts import (
+from aistudio_api.api.account_schemas import (
     BundleAccountItem,
     ImportBundleRequest,
     ImportCookiesRequest,
     ProbeAndImportRequest,
+)
+from aistudio_api.api.routes_accounts import (
     import_bundle,
     import_cookies,
     probe_and_import,
@@ -21,7 +23,7 @@ from aistudio_api.api.routes_accounts import (
 from aistudio_api.application.account_service import AccountService
 from aistudio_api.domain.errors import StaleSessionError, TransportError
 from aistudio_api.infrastructure.account.account_store import AccountStore
-from aistudio_api.infrastructure.account.cookie_parser import (
+from aistudio_api.infrastructure.account.credential_cache import (
     load_cookies_from_auth_file,
 )
 from aistudio_api.infrastructure.gateway.session import GatewaySession
@@ -71,7 +73,7 @@ async def test_reimport_active_account_reloads_current_context(
     fresh = "SAPISID=same-fake-browser-session; SID=sid-new; __Secure-1PSIDTS=ts-new"
     if import_mode == "probe":
         monkeypatch.setattr(
-            "aistudio_api.infrastructure.account.cookie_parser.probe_google_accounts_infinite",
+            "aistudio_api.infrastructure.account.account_prober.probe_google_accounts_infinite",
             AsyncMock(
                 return_value=[
                     {
@@ -163,7 +165,7 @@ async def test_old_rotation_result_cannot_overwrite_reimport(cookie_case, monkey
         return {"ok": True, "status": 200, "updated": ["__Secure-1PSIDTS"]}
 
     monkeypatch.setattr(
-        "aistudio_api.infrastructure.account.cookie_parser.rotate_google_cookies",
+        "aistudio_api.infrastructure.account.account_prober.rotate_google_cookies",
         fake_rotate,
     )
     task = asyncio.create_task(service.rotate_account_cookies(account.id, session))
@@ -384,7 +386,7 @@ async def test_rotation_does_not_borrow_old_generation_sibling(
         return {"ok": True, "status": 200, "updated": ["__Secure-1PSIDTS"]}
 
     monkeypatch.setattr(
-        "aistudio_api.infrastructure.account.cookie_parser.rotate_google_cookies",
+        "aistudio_api.infrastructure.account.account_prober.rotate_google_cookies",
         fake_rotate,
     )
     result = await service.rotate_account_cookies(account.id, session)

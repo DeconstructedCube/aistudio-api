@@ -52,7 +52,7 @@ const displayRecommended = props.recommended !== undefined ? props.recommended :
           <span>{{ displayTitle }}</span>
           <span
             v-if="fieldDef?.tags?.length"
-            class="text-[10px] font-normal px-1.5 py-0.2 rounded bg-gray-800 text-gray-400"
+            class="text-[10px] font-normal px-1.5 py-0.5 rounded bg-gray-800 text-gray-400"
           >
             {{ fieldDef.tags.join(' · ') }}
           </span>

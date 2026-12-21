@@ -11,14 +11,16 @@ from dataclasses import dataclass, field
 
 from aistudio_api.config import settings
 from aistudio_api.domain.errors import StaleSessionError
-from aistudio_api.infrastructure.account.cookie_parser import (
+from aistudio_api.infrastructure.account.cookie_codec import (
     ROTATING_SESSION_COOKIE_NAMES,
     build_makersuite_headers,
+    parse_raw_cookies,
+)
+from aistudio_api.infrastructure.account.credential_cache import (
     get_auth_user_from_meta,
     get_cookie_id_from_meta,
     get_tier_from_meta,
     load_cookies_from_auth_file,
-    parse_raw_cookies,
 )
 from aistudio_api.infrastructure.gateway.headers import (
     merge_header_case_insensitive,

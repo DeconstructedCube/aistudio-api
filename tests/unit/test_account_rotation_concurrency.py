@@ -12,13 +12,14 @@ import pytest
 from aistudio_api.application.account_orchestrator import (
     try_switch_account,
 )
-from aistudio_api.application.account_rotator import (
-    AccountRotator,
+from aistudio_api.application.account_rotator import AccountRotator
+from aistudio_api.application.account_service import AccountService
+from aistudio_api.application.rotator_stats import (
     AccountStats,
     get_seconds_until_pacific_midnight,
 )
-from aistudio_api.application.account_service import AccountService
-from aistudio_api.infrastructure.account.account_store import AccountMeta, AccountStore
+from aistudio_api.infrastructure.account.account_models import AccountMeta
+from aistudio_api.infrastructure.account.account_store import AccountStore
 from aistudio_api.infrastructure.gateway.client import (
     AIStudioClient,
     PreparedRequest,
@@ -403,7 +404,7 @@ async def test_model_requests_midnight_reset():
 @pytest.mark.asyncio
 async def test_ensure_authorization_header_concurrency_and_fallback():
     """并发请求或异常时，_ensure_authorization_header 绝不丢失已有 Authorization 头部。"""
-    from aistudio_api.infrastructure.gateway.transport import (
+    from aistudio_api.infrastructure.gateway.transport_auth import (
         _ensure_authorization_header,
     )
 
@@ -512,7 +513,7 @@ async def test_rotate_account_cookies_single_flight_reuse_and_429_backoff(
         return {"ok": True, "status": 200, "updated": ["__Secure-1PSIDTS"]}
 
     monkeypatch.setattr(
-        "aistudio_api.infrastructure.account.cookie_parser.rotate_google_cookies",
+        "aistudio_api.infrastructure.account.account_prober.rotate_google_cookies",
         fake_rotate_ok,
     )
     t1 = asyncio.create_task(svc.rotate_account_cookies(acc0.id, respect_backoff=True))
@@ -535,7 +536,7 @@ async def test_rotate_account_cookies_single_flight_reuse_and_429_backoff(
         return {"ok": False, "status": 429, "updated": []}
 
     monkeypatch.setattr(
-        "aistudio_api.infrastructure.account.cookie_parser.rotate_google_cookies",
+        "aistudio_api.infrastructure.account.account_prober.rotate_google_cookies",
         fake_rotate_429,
     )
     res_429 = await svc.rotate_account_cookies(acc0.id, respect_backoff=True)

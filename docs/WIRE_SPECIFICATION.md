@@ -52,7 +52,8 @@ Google AI Studio 在 Web 端（`alkalimakersuite-pa.clients6.google.com`）与�
 | **`7`** | Field 8 | `evergreen_model_uri` | `string \| null` | 动态常青模型 URI（如 `"models/gemini-..."`） |
 | **`10`** | Field 11 | `request_flag` | `int` | 请求行为标记，固定值 `1` |
 | **`11`** | Field 12 | `session_token` | `string \| null` | 会话续接令牌（如 `"v1_..."`） |
-| **`13`** | Field 14 | `request_context` | `list \| null` | 请求上下文与时区声明，如 `[[null, null, "Asia/Tokyo"], null, 1]` |
+| **`13`** | Field 14 | `request_context` / `tool_config` | `list \| null` | 请求上下文与时区声明（如 `[[null, null, "Asia/Tokyo"], null, 1]`），`wire_spec.py` 中 `TOOL_CONFIG` 与 `REQUEST_CONTEXT` 同槽定义 |
+| **`16`** | Field 17 | `continuation_token` | `string \| null` | 长输出续页令牌（Gemini 4 `output_continuation`） |
 
 ---
 
@@ -88,7 +89,7 @@ Google AI Studio 在 Web 端（`alkalimakersuite-pa.clients6.google.com`）与�
 | **可执行代码 (ExecutableCode)** | `[..., [lang_code, "print('hello')"]]` | 下标 `8` (Field 9) 为 `[lang_code, code]`（`1`=PYTHON, `0`=未指定） |
 | **代码执行结果 (CodeResult)** | `[..., [outcome_code, "output: hello"]]` | 下标 `9` (Field 10) 为 `[outcome_code, output]`（`1`=OK, `2`=FAILED, `3`=DEADLINE_EXCEEDED） |
 | **思维签名 (ThoughtSignature)** | 位于任意 Part 的下标 `14` (`part[14] = "signature"`) | Google 官方校验思维链真实性的签名字符串 |
-| **媒体/语音元数据 (Metadata)** | `part[40]` | 下标 `40`：图像/视频携带 `video_metadata`，语音文本携带 `[speaker, style]` |
+| **视频元数据 (VideoMetadata)** | 请求 `part[15]` / 响应 `part[40]` | `wire_spec.py` 定义请求侧 `VIDEO_METADATA = 15`（及 `VIDEO_MODE = 39`），`wire_parser.py` 定义响应侧 `WIRE_PART_VIDEO_METADATA_INDEX = 40` |
 
 #### 参数与返回值的 Protobuf 结构体编码 (Struct & Value)
 在 `FunctionCall.args` 与 `FunctionResponse.response` 中，键值数据遵循 `google.protobuf.Struct` 紧凑数组格式：
@@ -266,6 +267,7 @@ Google AI Studio 响应为 Protobuf JSON 数组，每个流式分块或单次响
 - `candidate[1]`：FinishReason 代码（`1` 对应 STOP）；
 - `candidate[3]`：FinishMessage 说明；
 - `candidate[4]`：安全评估结果数组（SafetyRatings）；
+- `candidate[8]`：续页令牌（`continuation_token`）；
 - `chunk[7]`：响应唯一标识（Response ID）。
 
 ### 7.2.1 函数调用参数 JSPB 映射规范
@@ -344,6 +346,9 @@ AI Studio Web 核心过滤数组：
    包含 `wordTimestamps`（字级时间戳）、`speakerDiarization`（说话人分离）、`smartTranscription` 与 `fillerWords`。
 5. **视频帧抽取服务 (`StreamExtractVideoFrames`)**：
    RPC 路径 `/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/StreamExtractVideoFrames`。
+6. **辅助 RPC 协议索引（已在 `wire_spec.py` 实现）**：
+   - `CreateDecision` 请求/响应：`CreateDecisionIndex` (`MODEL=0`, `INPUT=1`, `QUESTIONS=2`, `TEMPERATURE=3`, `REQUEST_SNAPSHOT=4`)、`DecisionQuestionIndex`、`DecisionAnswerIndex`、`DECISION_USAGE_MODALITY_NAMES`；
+   - `Interactions` 内容索引：`InteractionsContentIndex` (`TEXT=0`, `IMAGE=1`, `AUDIO=2`, `DOCUMENT=3`, `VIDEO=4`) 以及对应 `INTERACTIONS_{IMAGE,AUDIO,VIDEO}_MIME_TYPES` 映射表。
 ### 8.1 前端 JS (JSPB) 工具调用参数压缩机制与解包原则
 
 根据对 AI Studio 前端生产包动态逆向分析，Google 前端在处理 `FunctionCall.args` 与 JSON Schema 时存在特定的 JSPB 优化机制：

@@ -8,6 +8,7 @@ param(
     [string]$Proxy = "",
     [switch]$Start,
     [switch]$ForceDeps,
+    [switch]$Test,
     [int]$Port = 8080
 )
 
@@ -39,26 +40,32 @@ Write-Host "==================================================================" 
 Write-Host ""
 
 Write-Host "[1/3] 初始化 Python 与依赖环境..." -ForegroundColor Cyan
-$setupArgs = @()
+$setupArgs = @{}
 if (-not [string]::IsNullOrWhiteSpace($Proxy)) {
-    $setupArgs += "-Proxy"
-    $setupArgs += $Proxy
+    $setupArgs["Proxy"] = $Proxy
 }
 & "$ScriptDir\setup-env.ps1" @setupArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host ""
 Write-Host "[2/3] 构建本地 WAA IPC 签名引擎 (waa-signer.exe)..." -ForegroundColor Cyan
-$buildArgs = @()
+$buildArgs = @{}
 if (-not [string]::IsNullOrWhiteSpace($Proxy)) {
-    $buildArgs += "-Proxy"
-    $buildArgs += $Proxy
+    $buildArgs["Proxy"] = $Proxy
 }
 if ($ForceDeps) {
-    $buildArgs += "-ForceDownload"
+    $buildArgs["ForceDownload"] = $true
+}
+if ($Test) {
+    $buildArgs["Test"] = $true
 }
 & "$ProjectRoot\waa-signer\build.ps1" @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+if ($Test) {
+    Write-Host ">>> waa-signer 单元测试通过 (--Test 模式跳过后续启动)" -ForegroundColor Green
+    exit 0
+}
 
 Write-Host ""
 Write-Host "[3/3] 检查默认配置文件..." -ForegroundColor Cyan

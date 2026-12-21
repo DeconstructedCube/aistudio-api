@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 
 from fastapi import HTTPException, Request
+from starlette.requests import HTTPConnection
 
 from aistudio_api.config import settings
 from aistudio_api.infrastructure.gateway.client import AIStudioClient
@@ -15,7 +16,7 @@ from .state import runtime_state
 logger = get_logger("auth")
 
 
-def _extract_request_token(request: Request) -> str | None:
+def _extract_request_token(request: HTTPConnection) -> str | None:
     # 1. Google Gemini standard query param: ?key=...
     query_key = request.query_params.get("key")
     if query_key and query_key.strip():
@@ -66,20 +67,39 @@ def require_web_auth(request: Request) -> None:
     )
 
 
-def require_api_key(request: Request) -> None:
-    """保护对外 Gemini API 路由 (通过 config.yaml 中的 api_keys 配置)。"""
+def is_api_key_authorized(conn: HTTPConnection) -> bool:
+    """校验 HTTP 或 WebSocket 连接是否携带有效 API Key（未配置任何 Key 时免密放行）。"""
     from aistudio_api.infrastructure.config import get_configured_api_keys
 
     configured_keys = get_configured_api_keys()
     all_valid_keys = configured_keys | settings.api_keys
-
-    # 如果 config.yaml 与环境变量均未配置任何 Key，则 API 免密开放
     if not all_valid_keys:
+        return True
+
+    token = _extract_request_token(conn)
+    if not token:
+        return False
+
+    if any(
+        secrets.compare_digest(token, valid_k) for valid_k in all_valid_keys if valid_k
+    ):
+        return True
+    # 匹配管理密码（管理员具备超级 API 访问权限）
+    return bool(
+        settings.web_password
+        and settings.web_password.strip()
+        and secrets.compare_digest(token, settings.web_password)
+    )
+
+
+def require_api_key(request: Request) -> None:
+    """保护对外 Gemini API 路由 (通过 config.yaml 中的 api_keys 配置)。"""
+    if is_api_key_authorized(request):
         return
 
     token = _extract_request_token(request)
+    client_ip = request.client.host if request.client else "unknown"
     if not token:
-        client_ip = request.client.host if request.client else "unknown"
         logger.warning("API 鉴权失败: 客户端=%s, 缺少 API Key", client_ip)
         raise HTTPException(
             status_code=401,
@@ -89,20 +109,6 @@ def require_api_key(request: Request) -> None:
             },
             headers={"WWW-Authenticate": "Bearer"},
         )
-
-    if any(
-        secrets.compare_digest(token, valid_k) for valid_k in all_valid_keys if valid_k
-    ):
-        return
-    # 匹配管理密码（管理员具备超级 API 访问权限）
-    if (
-        token
-        and settings.web_password
-        and settings.web_password.strip()
-        and secrets.compare_digest(token, settings.web_password)
-    ):
-        return
-    client_ip = request.client.host if request.client else "unknown"
     logger.warning("API 鉴权失败: 客户端=%s, API Key 无效", client_ip)
     raise HTTPException(
         status_code=401,
