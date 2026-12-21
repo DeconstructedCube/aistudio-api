@@ -273,7 +273,10 @@ async def test_local_signer_process_startup_crash_diagnostics_and_termux_env(
     )
     monkeypatch.setenv("LD_LIBRARY_PATH", "/data/data/com.termux/files/usr/lib")
 
-    child_env = LocalSignerProcess._build_child_env()
+    # Exercise the Termux branch even when the test runner is on Windows.
+    with monkeypatch.context() as termux:
+        termux.setattr("sys.platform", "linux")
+        child_env = LocalSignerProcess._build_child_env()
     assert "LD_PRELOAD" not in child_env
     assert "LD_LIBRARY_PATH" not in child_env
 

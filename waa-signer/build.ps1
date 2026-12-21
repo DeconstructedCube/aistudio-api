@@ -487,6 +487,21 @@ $LibPath = "$DepsDir\lib" -replace '\\', '/'
 $env:CGO_CXXFLAGS = "'-I$IncludePath'"
 $env:CGO_LDFLAGS = "'-L$LibPath'"
 
+# Zig 0.17.1 ships mingw_cfguard_support.obj without its companion x64 dispatch object.
+# Archive the unmodified MinGW-w64 source so the linker pulls it only when needed.
+# https://github.com/mingw-w64/mingw-w64/blob/8559e31935d72743bf644fe9ee73bf88b6650408/mingw-w64-crt/cfguard/guard_dispatch.S
+if ($zigExe -and $ARCH -eq "windows-amd64") {
+    $crtSource = Join-Path $ScriptDir "runtime\mingw\guard_dispatch.S"
+    $crtObject = Join-Path $DepsRoot "guard_dispatch.o"
+    $crtLib = Join-Path $DepsRoot "libmingwdispatch.a"
+    & $zigExe cc -target x86_64-windows-gnu -c $crtSource -o $crtObject
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    & $zigExe ar rcs $crtLib $crtObject
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $crtPath = $crtLib.Replace([char]92, [char]47)
+    $env:CGO_LDFLAGS += " '$crtPath'"
+}
+
 if ($Test) {
     Write-Host ">>> 正在运行 Go 单元测试..." -ForegroundColor Cyan
     go test -tags "netgo,osusergo" ./cmd/waa-signer ./internal/aistudio
