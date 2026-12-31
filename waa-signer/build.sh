@@ -682,6 +682,22 @@ export CC="${CC_CMD}"
 export CXX="${CXX_CMD}"
 export CGO_CXXFLAGS="'-I${DEPS_DIR}/include'"
 export CGO_LDFLAGS="'-L${DEPS_DIR}/lib'"
+
+if [ "$TARGET_GOOS" = "windows" ] && [[ "$CC_CMD" == zig* ]]; then
+  probe_dir="$(mktemp -d)"
+  printf 'extern void *__guard_dispatch_icall_fptr; int main(void) { return __guard_dispatch_icall_fptr != 0 ? 0 : 1; }\n' > "${probe_dir}/probe.c"
+  probe_out="$(zig cc -target x86_64-windows-gnu -static -Wl,--strip-all "${probe_dir}/probe.c" -o "${probe_dir}/probe.exe" 2>&1 || true)"
+  rm -rf "$probe_dir"
+  if [[ "$probe_out" == *"__guard_dispatch_icall_dummy"* ]]; then
+    log "检测到 Zig 缺少 __guard_dispatch_icall_dummy，启用 CFGuard 兼容 stub (-DWAA_ZIG_CFGUARD_STUB)"
+    if [ -z "${CGO_CFLAGS:-}" ]; then
+      export CGO_CFLAGS="-DWAA_ZIG_CFGUARD_STUB"
+    elif [[ " ${CGO_CFLAGS} " != *" -DWAA_ZIG_CFGUARD_STUB "* ]]; then
+      export CGO_CFLAGS="${CGO_CFLAGS} -DWAA_ZIG_CFGUARD_STUB"
+    fi
+  fi
+fi
+
 if [ "$RUN_TESTS" -eq 1 ]; then
   log "运行 Go 单元测试 (GOOS=${GOOS} GOARCH=${GOARCH})..."
   go test -tags netgo,osusergo ./cmd/waa-signer ./internal/aistudio

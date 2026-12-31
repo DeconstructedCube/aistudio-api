@@ -487,6 +487,29 @@ $LibPath = "$DepsDir\lib" -replace '\\', '/'
 $env:CGO_CXXFLAGS = "'-I$IncludePath'"
 $env:CGO_LDFLAGS = "'-L$LibPath'"
 
+function Test-ZigMissingCfguardDummy([string]$zigPath) {
+    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("waa_cfg_probe_" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    try {
+        $probeC = Join-Path $tmpDir "probe.c"
+        $probeExe = Join-Path $tmpDir "probe.exe"
+        [System.IO.File]::WriteAllText($probeC, "extern void *__guard_dispatch_icall_fptr; int main(void) { return __guard_dispatch_icall_fptr != 0 ? 0 : 1; }`n")
+        $out = (& $zigPath cc -target x86_64-windows-gnu -static "-Wl,--strip-all" $probeC -o $probeExe 2>&1 | Out-String)
+        return ($LASTEXITCODE -ne 0 -and $out -match "__guard_dispatch_icall_dummy")
+    } finally {
+        Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($zigExe -and (Test-ZigMissingCfguardDummy $zigExe)) {
+    Write-Host ">>> 检测到 Zig 缺少 __guard_dispatch_icall_dummy，启用 CFGuard 兼容 stub (-DWAA_ZIG_CFGUARD_STUB)" -ForegroundColor Cyan
+    if ([string]::IsNullOrWhiteSpace($env:CGO_CFLAGS)) {
+        $env:CGO_CFLAGS = "-DWAA_ZIG_CFGUARD_STUB"
+    } elseif ($env:CGO_CFLAGS -notmatch "\bWAA_ZIG_CFGUARD_STUB\b") {
+        $env:CGO_CFLAGS = "$($env:CGO_CFLAGS) -DWAA_ZIG_CFGUARD_STUB"
+    }
+}
+
 if ($Test) {
     Write-Host ">>> 正在运行 Go 单元测试..." -ForegroundColor Cyan
     go test -tags "netgo,osusergo" ./cmd/waa-signer ./internal/aistudio
